@@ -1,0 +1,63 @@
+# --- Model weights and checkpoints (never commit)
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.gguf
+*.onnx
+models/
+checkpoints/
+
+# --- Hugging Face and other caches
+.cache/
+hf_cache/
+huggingface/
+.huggingface/
+
+# --- Python environments and tooling
+.venv/
+venv/
+.conda/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+
+# --- Credentials and cluster-specific config
+.env
+.env.*
+!.env.example
+deploy/slurm/site.env
+*.pem
+*.key
+id_rsa*
+.netrc
+hf_token*
+*token*.txt
+
+# --- Raw run output (unsanitized: hostnames, paths, logs). Sanitize into
+# experiments/raw/ with benchmarks/sanitize.py, then commit that.
+runs/
+slurm-*.out
+slurm-*.err
+*.log
+nohup.out
+wandb/
+*.nsys-rep
+*.qdrep
+*.ncu-rep
+
+# --- Go build output
+/bin/
+*.test
+*.out
+coverage.*
+
+# --- OS and editors
+.DS_Store
+.idea/
+.vscode/
+*.swp

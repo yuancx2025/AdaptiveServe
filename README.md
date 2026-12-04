@@ -1,0 +1,112 @@
+# AdaptiveServe
+
+A Go gateway that routes LLM inference traffic across vLLM replicas, with
+measured, reproducible evidence for each routing policy.
+
+## Goal
+
+Build and measure the layer **above** the inference engine: a streaming
+gateway that picks a worker for each request using load and approximate
+prefix-cache affinity, handles cancellation and failure correctly, and is
+benchmarked on real GPUs with pinned configs. An honest result, negative or
+neutral included, counts as success. No speedup is required.
+
+## Week 1 milestone (Nov 30 – Dec 6, 2026)
+
+Gate: **mock stream end to end + one real single-GPU vLLM baseline + a written
+explanation of the decode bandwidth bound.**
+
+- [x] Repo, CI, mock SSE worker, basic config
+- [x] Minimal Go streaming proxy: per-chunk flush, cancellation, deadlines (tested with `-race`)
+- [x] Slurm scripts for the baseline and for measuring gateway overhead
+- [ ] Run `deploy/slurm/week1-baseline.sbatch`: TTFT vs. prompt length, memory, concurrency sweep
+- [ ] `docs/reports/01-baseline.md` with the bandwidth explanation (`learning/01_inference/kv_cache_math.py`)
+
+## Architecture boundary
+
+```
+ client / load generator
+          │  OpenAI-compatible HTTP + SSE
+          ▼
+ ┌─────────────────────────────┐   THIS REPO
+ │ gateway (Go)                │   routing policy, worker registry, admission,
+ │  proxy → picker → registry  │   timeouts, cancellation, retries before first
+ └─────────────────────────────┘   byte, metrics, request IDs
+          │  plain HTTP to /v1/completions, /v1/chat/completions
+          ▼
+ ┌─────────────────────────────┐   STOCK vLLM (unmodified)
+ │ vLLM worker × N (1 GPU each)│   tokenization, scheduling, batching,
+ │  or mockworker on CPU       │   PagedAttention, KV cache, prefix cache
+ └─────────────────────────────┘
+```
+
+The gateway never tokenizes, never touches tensors and never reproduces vLLM's
+internal cache hashes. It only sees requests, response bytes, timings and
+`/metrics`. Cache affinity is therefore *approximate* and labeled that way.
+
+## Environment status
+
+| Item | Status (as of Dec 1, 2026) |
+|---|---|
+| GPU allocation, single GPU | ✅ RTX PRO 6000 Blackwell Max-Q, ~95 GiB visible, CC 12.0, driver 595.84 (CUDA 13.2) |
+| Two GPUs, same node | ✅ PCIe (PHB) with peer access; NCCL all_reduce passes with socket transport |
+| vLLM environment | ✅ Python 3.12.16, vLLM 0.34.0, PyTorch 2.14.0+cu130 |
+| HTTP streaming, Qwen3-8B | ✅ 3 sequential streams; not yet a controlled baseline |
+| KV handoff between two workers (NIXL) | ✅ one transfer on an A6000 pair (functional check only) |
+| Known workarounds | Triton attention + native sampler (FlashInfer JIT fails); NCCL socket transport |
+| Controlled single-GPU baseline | ⏳ script ready: `deploy/slurm/week1-baseline.sbatch` |
+| Gateway on cluster | ⏳ script ready: `deploy/slurm/gateway-overhead.sbatch` |
+| Local dev (Mac) | Go ≥ 1.24 needed (`brew install go`), plus Python ≥ 3.10 for analysis |
+
+Details and failed attempts: [`docs/notes/environment.md`](docs/notes/environment.md).
+
+## Quick start (no GPU)
+
+```bash
+make test      # unit + end-to-end tests with the race detector
+make smoke     # build binaries, stream one request gateway -> mockworker
+
+# or by hand, in two terminals:
+make run-mock
+make run-gateway
+curl -N localhost:8080/v1/completions -H 'Content-Type: application/json' \
+  -d '{"model":"mock","prompt":"hi","max_tokens":20,"stream":true}'
+```
+
+## Running on the cluster
+
+```bash
+cp deploy/slurm/site.env.example deploy/slurm/site.env   # fill in; gitignored
+deploy/slurm/submit.sh deploy/slurm/week1-baseline.sbatch
+python benchmarks/sanitize.py runs/<run-dir>          # -> experiments/raw/<run-dir>
+python benchmarks/summarize.py experiments/raw/<run-dir>/results
+```
+
+## Layout
+
+| Path | What |
+|---|---|
+| `cmd/gateway`, `cmd/mockworker` | binaries |
+| `gateway/proxy` | streaming copy loop, timeouts, hooks |
+| `gateway/router`, `registry`, `kvindex`, `admission`, `metrics` | Weeks 2–6 |
+| `mockworker` | CPU fake vLLM (TTFT/ITL knobs, crash injection) |
+| `tests/e2e` | gateway + mockworker over real sockets |
+| `learning/` | theory scripts and notes, one folder per topic |
+| `benchmarks/` | run manifests, sanitizer, result summaries |
+| `deploy/slurm/` | sbatch scripts; site values in gitignored `site.env` |
+| `experiments/raw/` | sanitized raw results (committed); `runs/` stays local |
+| `docs/decisions/` | short decision records |
+| `docs/notes/`, `docs/reports/` | learning notes; weekly findings |
+
+## Roadmap
+
+| Week | Version | Gate |
+|---|---|---|
+| 1 | v0.1 | Streaming mock + real single-GPU baseline |
+| 2 | v0.2 | Two real GPU replicas behind the gateway (RR, least-request) |
+| 3 | v0.3 | Approximate prefix-aware routing |
+| 4 | v0.4 | Measured four-policy comparison on two GPUs |
+| 5 | v0.5 | Buffer, then admission control and failure handling |
+| 6 | v0.6 | Reproducible, observable deployment (Compose, Prometheus) |
+| 7 | v0.7 | Agent-workload benchmark (+ optional speculation lab) |
+| 8 | v1.0 | Documented portfolio release |
