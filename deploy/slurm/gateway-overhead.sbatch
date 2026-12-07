@@ -8,15 +8,23 @@
 #
 # Same workload sent straight to vLLM and through the gateway, in one
 # allocation, to measure the proxy's overhead on TTFT and inter-token latency.
+# The gateway is one Python process on one event loop, so its CPU use is
+# sampled too (gateway-cpu.csv): near 100% means the gateway, not vLLM, is
+# the bottleneck.
 #
-# Build the gateway on your Mac first and sync it with the repo:
-#   make build-linux   # -> bin/linux-amd64/gateway (bin/ is gitignored, so copy it explicitly)
+# The gateway runs with $GATEWAY_PYTHON from site.env (needs uvicorn + httpx).
+# To compare against the tagged Go gateway (go-gateway-v0.1), build it and pass
+#   GATEWAY_CMD=/path/to/gateway deploy/slurm/submit.sh deploy/slurm/gateway-overhead.sbatch gw-overhead-go
 
 source "$REPO_DIR/deploy/slurm/common.sh"
 setup_env
 
-GATEWAY_BIN="$REPO_DIR/bin/linux-amd64/gateway"
-[[ -x "$GATEWAY_BIN" ]] || { echo "missing $GATEWAY_BIN; run make build-linux and copy it" >&2; exit 1; }
+GATEWAY_PYTHON=${GATEWAY_PYTHON:-python}
+GATEWAY_CMD=${GATEWAY_CMD:-"$GATEWAY_PYTHON -m gateway"}
+if [[ "$GATEWAY_CMD" == *" -m gateway" ]]; then
+  "$GATEWAY_PYTHON" -c 'import httpx, uvicorn' \
+    || { echo "$GATEWAY_PYTHON lacks uvicorn/httpx; see GATEWAY_PYTHON in site.env.example" >&2; exit 1; }
+fi
 
 VLLM=http://127.0.0.1:8000
 GW=http://127.0.0.1:8080
@@ -28,11 +36,17 @@ start_gpu_sampler gpu.csv
 start_vllm 8000 vllm-server.log
 wait_health "$VLLM/health" 1800
 
-"$GATEWAY_BIN" -listen 127.0.0.1:8080 -upstream "$VLLM" 2>gateway.log &
-BG_PIDS+=($!)
+# PYTHONPATH makes `-m gateway` importable from the run directory. Go's flag
+# package also accepts --listen/--upstream, so GATEWAY_CMD can be either.
+# shellcheck disable=SC2086  # GATEWAY_CMD is a command line on purpose
+PYTHONPATH="$REPO_DIR" $GATEWAY_CMD --listen 127.0.0.1:8080 --upstream "$VLLM" 2>gateway.log &
+GW_PID=$!
+BG_PIDS+=($GW_PID)
 wait_health "$GW/healthz" 30
+start_proc_sampler "$GW_PID" gateway-cpu.csv
 
-write_manifest --experiment gateway-overhead --param rate="$RATE" --param prompts="$PROMPTS" --param seed="$SEED"
+write_manifest --experiment gateway-overhead --param rate="$RATE" --param prompts="$PROMPTS" --param seed="$SEED" \
+  --param gateway_cmd="$GATEWAY_CMD"
 
 bench warmup "$VLLM" --random-input-len 256 --random-output-len 32 --num-prompts 10 --max-concurrency 1
 
