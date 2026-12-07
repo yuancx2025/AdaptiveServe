@@ -6,10 +6,14 @@ project's style.
 
 ## What this is
 
-AdaptiveServe: a Go streaming gateway in front of stock vLLM replicas. An
-8-week learning + portfolio project (Nov 30, 2026 to Jan 24, 2027). The owner
-is learning inference systems; explain the *why* behind non-obvious changes,
-and prefer small, reviewable steps over large rewrites.
+AdaptiveServe: a Python (asyncio) streaming gateway in front of stock vLLM
+replicas. An 8-week learning + portfolio project (Nov 30, 2026 to Jan 24,
+2027). The owner is learning inference systems; explain the *why* behind
+non-obvious changes, and prefer small, reviewable steps over large rewrites.
+
+The gateway moved from Go to Python on Dec 6, 2026
+(docs/decisions/0004-python-gateway.md). The Go version is the tag
+`go-gateway-v0.1`.
 
 Current week: **Week 1** (gate: mock stream end to end + one real single-GPU
 baseline + decode-bandwidth explanation). Weeks 2–8 are in the README roadmap.
@@ -17,35 +21,52 @@ Don't build later-week features unless asked.
 
 ## Commands
 
-- `make test`: Go unit + e2e tests with `-race` (must pass before any commit)
-- `make lint`: gofmt + go vet
-- `make smoke`: build binaries and stream one request through gateway → mockworker
-- `make py-lint`: ruff over `learning/` and `benchmarks/`
-- `make build-linux`: static linux/amd64 binaries for the cluster
+- `make test`: unit + e2e tests in asyncio debug mode (must pass before any commit)
+- `make lint`: ruff check everywhere + ruff format check on `gateway/ mockworker/ tests/`
+- `make smoke`: start mockworker + gateway and stream one request through them
+- `make run-mock` / `make run-gateway`: run them by hand (ports 8000 / 8080)
+- `uv sync` creates `.venv`; `uv sync --group analysis` adds numpy/pandas/matplotlib
 
 ## Layout rules
 
-- One Go module at the root (`module adaptiveserve`). Binaries in `cmd/`,
-  gateway packages under `gateway/<name>` (proxy, router, registry, kvindex,
+- One uv project at the root, run from the repo root (`package = false`):
+  `python -m gateway`, `python -m mockworker`.
+- Gateway modules sit under `gateway/` (proxy, then router, registry, kvindex,
   admission, metrics), matching the paths in the weekly plan.
-- Go tests sit next to the code; `tests/e2e` is only for multi-component tests.
-- Python is for offline work only (learning, benchmarks, plots). Nothing
-  Python sits in the request path. vLLM is installed on the cluster, not via
-  pyproject.toml.
+- Tests: `tests/unit/` per module, `tests/e2e/` only for multi-component tests.
+  Tests use real sockets (`serve` fixture in tests/conftest.py), not ASGITransport.
+- Runtime deps (`[project] dependencies`) stay minimal: uvicorn + httpx. Analysis
+  libraries go in the `analysis` group, never in the request path. vLLM is
+  installed on the cluster, not via pyproject.toml.
 
 ## Gateway invariants (don't break these)
 
-- `http.Server.WriteTimeout` and `http.Client.Timeout` stay **0**: either one
-  kills long streams. Use the request context cap, the upstream idle timer and
-  per-write deadlines instead (docs/decisions/0003-streaming-timeouts.md).
-- Flush after every chunk; transport has `DisableCompression: true`.
-- Client cancellation must cancel the upstream request (tested in tests/e2e).
-- After the status line is sent, failures can only truncate the stream. Never
+- **No whole-response timeouts.** Never use httpx's default timeout (5 s for
+  everything): always pass an explicit `httpx.Timeout`, where `read` is the
+  idle timer. Never add a total-stream timeout. Bound requests with the
+  request cap, the idle timer and per-write deadlines instead
+  (docs/decisions/0003-streaming-timeouts.md).
+- **Bytes pass through untouched.** Send every chunk to ASGI `send` as it
+  arrives, relay with `aiter_raw()` (never `aiter_bytes()`), and keep
+  httpx's default headers (Accept-Encoding, User-Agent) off upstream requests.
+  The client uses `trust_env=False`.
+- **Client cancellation must cancel the upstream request** (tested in
+  tests/e2e). uvicorn's `send()` silently does nothing after a disconnect:
+  keep the `receive()` watcher. Never swallow `asyncio.CancelledError`.
+- **No retries once bytes are sent.** After the status line is sent, failures
+  can only truncate the stream (return without the final body message). Never
   retry or restart a stream that has already sent bytes.
+- **Never block the event loop.** Hooks, pickers and anything on the request
+  path must be fast and non-blocking: no sync I/O, no `time.sleep`, no heavy
+  CPU work. One blocking call stalls every stream; tests fail on any callback
+  over 100 ms.
+- **One process only.** Routing state lives in process memory: never run the
+  gateway with uvicorn `workers > 1`.
 - Never log request or response bodies (prompts may be private). Log
   request IDs, timings, sizes and outcomes.
-- Routing state (Weeks 2+): reserve in-flight slots atomically at selection,
-  release on success, failure *and* cancellation; never hold a lock while streaming.
+- Routing state (Weeks 2+): reserve in-flight slots at selection with no
+  `await` between check and reserve (that is what makes it atomic). Release on
+  success, failure *and* cancellation, in `finally`.
 
 ## Data and privacy rules
 
@@ -60,6 +81,8 @@ Don't build later-week features unless asked.
 
 ## Style
 
-- Go: standard library first; `log/slog` for logs; table-driven tests where it helps.
+- Python ≥ 3.11, standard library first. `asyncio` for concurrency, stdlib
+  `logging` with structured fields (`extra={"fields": {...}}`), type hints.
+- ruff (line length 120); pytest, parametrized where it helps.
 - Keep decision records short (context, decision, consequences) in `docs/decisions/`.
 - Commit messages: imperative, explain why.

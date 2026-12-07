@@ -58,6 +58,27 @@ start_gpu_sampler() {
   BG_PIDS+=($!)
 }
 
+# start_proc_sampler PID OUTFILE: 1 Hz CPU % (of one core) and RSS of a process,
+# from /proc deltas (ps %cpu is a lifetime average, not the current load).
+start_proc_sampler() {
+  local pid=$1 out=$2
+  (
+    hz=$(getconf CLK_TCK)
+    echo "unix_time,cpu_percent,rss_kib" >"$out"
+    prev=""
+    while kill -0 "$pid" 2>/dev/null; do
+      # Fields 14 and 15 of /proc/PID/stat: user and system time in clock ticks.
+      read -r -a f <"/proc/$pid/stat" || break
+      ticks=$(( f[13] + f[14] ))
+      rss=$(awk '/^VmRSS/ {print $2}' "/proc/$pid/status" 2>/dev/null || echo "")
+      [[ -n "$prev" ]] && echo "$(date +%s),$(( (ticks - prev) * 100 / hz )),$rss" >>"$out"
+      prev=$ticks
+      sleep 1
+    done
+  ) &
+  BG_PIDS+=($!)
+}
+
 # scrape_metrics URL OUTFILE
 scrape_metrics() {
   curl -fsS "$1" >"$2" || echo "metrics scrape failed: $1" >&2

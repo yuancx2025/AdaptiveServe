@@ -1,7 +1,7 @@
 # AdaptiveServe
 
-A Go gateway that routes LLM inference traffic across vLLM replicas, with
-measured, reproducible evidence for each routing policy.
+A Python (asyncio) gateway that routes LLM inference traffic across vLLM
+replicas, with measured, reproducible evidence for each routing policy.
 
 ## Goal
 
@@ -16,8 +16,9 @@ neutral included, counts as success. No speedup is required.
 Gate: **mock stream end to end + one real single-GPU vLLM baseline + a written
 explanation of the decode bandwidth bound.**
 
-- [x] Repo, CI, mock SSE worker, basic config
-- [x] Minimal Go streaming proxy: per-chunk flush, cancellation, deadlines (tested with `-race`)
+- [x] Repo, Makefile, mock SSE worker, basic config
+- [x] Minimal streaming proxy: per-chunk flush, cancellation, deadlines (first in Go, tag `go-gateway-v0.1`)
+- [x] Gateway moved to Python: asyncio + uvicorn + httpx, all tests ported ([0004](docs/decisions/0004-python-gateway.md))
 - [x] Slurm scripts for the baseline and for measuring gateway overhead
 - [ ] Run `deploy/slurm/week1-baseline.sbatch`: TTFT vs. prompt length, memory, concurrency sweep
 - [ ] `docs/reports/01-baseline.md` with the bandwidth explanation (`learning/01_inference/kv_cache_math.py`)
@@ -29,7 +30,7 @@ explanation of the decode bandwidth bound.**
           │  OpenAI-compatible HTTP + SSE
           ▼
  ┌─────────────────────────────┐   THIS REPO
- │ gateway (Go)                │   routing policy, worker registry, admission,
+ │ gateway (Python, asyncio)   │   routing policy, worker registry, admission,
  │  proxy → picker → registry  │   timeouts, cancellation, retries before first
  └─────────────────────────────┘   byte, metrics, request IDs
           │  plain HTTP to /v1/completions, /v1/chat/completions
@@ -56,15 +57,16 @@ internal cache hashes. It only sees requests, response bytes, timings and
 | Known workarounds | Triton attention + native sampler (FlashInfer JIT fails); NCCL socket transport |
 | Controlled single-GPU baseline | ⏳ script ready: `deploy/slurm/week1-baseline.sbatch` |
 | Gateway on cluster | ⏳ script ready: `deploy/slurm/gateway-overhead.sbatch` |
-| Local dev (Mac) | Go ≥ 1.24 needed (`brew install go`), plus Python ≥ 3.10 for analysis |
+| Local dev (Mac) | Python ≥ 3.11 and [uv](https://docs.astral.sh/uv/); `uv sync` (no Go needed) |
 
 Details and failed attempts: [`docs/notes/environment.md`](docs/notes/environment.md).
 
 ## Quick start (no GPU)
 
 ```bash
-make test      # unit + end-to-end tests with the race detector
-make smoke     # build binaries, stream one request gateway -> mockworker
+uv sync       # .venv with uvicorn, httpx, pytest, ruff
+make test     # unit + end-to-end tests (asyncio debug mode: fails if the event loop blocks)
+make smoke    # start both servers, stream one request gateway -> mockworker
 
 # or by hand, in two terminals:
 make run-mock
@@ -82,15 +84,19 @@ python benchmarks/sanitize.py runs/<run-dir>          # -> experiments/raw/<run-
 python benchmarks/summarize.py experiments/raw/<run-dir>/results
 ```
 
+The gateway job (`gateway-overhead.sbatch`) runs `python -m gateway` with
+`GATEWAY_PYTHON` from `site.env`, an env with uvicorn + httpx (the vLLM env
+usually has both). It also records the gateway's CPU %: the gateway is one
+process on one event loop, so that is where its limit shows first.
+
 ## Layout
 
 | Path | What |
 |---|---|
-| `cmd/gateway`, `cmd/mockworker` | binaries |
-| `gateway/proxy` | streaming copy loop, timeouts, hooks |
+| `gateway/` | `python -m gateway`; `proxy.py`: streaming ASGI copy loop, timeouts, hooks |
 | `gateway/router`, `registry`, `kvindex`, `admission`, `metrics` | Weeks 2–6 |
-| `mockworker` | CPU fake vLLM (TTFT/ITL knobs, crash injection) |
-| `tests/e2e` | gateway + mockworker over real sockets |
+| `mockworker/` | `python -m mockworker`: CPU fake vLLM (TTFT/ITL knobs, crash injection) |
+| `tests/unit`, `tests/e2e` | per-module tests; gateway + mockworker over real sockets |
 | `learning/` | theory scripts and notes, one folder per topic |
 | `benchmarks/` | run manifests, sanitizer, result summaries |
 | `deploy/slurm/` | sbatch scripts; site values in gitignored `site.env` |

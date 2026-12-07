@@ -73,7 +73,7 @@ def main() -> None:
         "schema": 1,
         "experiment": args.experiment,
         "run": args.run_dir.name,
-        "created_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "created_utc": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
         "git": git_info(repo),
         "slurm": {
             "job_id": os.environ.get("SLURM_JOB_ID"),

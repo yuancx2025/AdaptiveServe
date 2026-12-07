@@ -50,11 +50,10 @@ wandb/
 *.qdrep
 *.ncu-rep
 
-# --- Go build output
-/bin/
-*.test
-*.out
-coverage.*
+# --- Test and coverage output
+.coverage
+.coverage.*
+htmlcov/
 
 # --- OS and editors
 .DS_Store

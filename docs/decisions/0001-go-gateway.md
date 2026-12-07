@@ -1,6 +1,6 @@
 # 0001: Write the gateway in Go, with Python as the tested fallback
 
-Status: accepted (Dec 1, 2026)
+Status: superseded by 0004 (Dec 6, 2026). Accepted Dec 1, 2026; the Go version is tagged `go-gateway-v0.1`.
 
 ## Context
 
