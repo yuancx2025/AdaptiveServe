@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../../../.." && pwd)
+cd "$ROOT"
+
+export PATH="${HOME}/.local/bin:${PATH}"
+
+if [[ ! -x .venv/bin/python ]]; then
+  if ! command -v uv >/dev/null 2>&1; then
+    echo "verify: .venv is missing and uv is not on PATH" >&2
+    exit 1
+  fi
+  uv sync --quiet
+fi
+
+exec .venv/bin/python "$HERE/drive.py" "$@"
