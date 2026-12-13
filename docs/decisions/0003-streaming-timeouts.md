@@ -43,3 +43,13 @@ cancels the upstream exchange when it fires. Closing the httpx response closes
 the upstream connection, which is what tells the worker to stop. vLLM runs on
 the same server stack (uvicorn), but this still needs checking on the cluster:
 watch `vllm:num_requests_running` drop after a client aborts.
+
+The relay and the watcher run in an `asyncio.TaskGroup`, which does not exit
+until both have finished, even when the request task itself is cancelled.
+So the upstream response is always closed before `stream_end` runs, and a
+Week 2 reservation released there is released only after the worker is done
+with the request. At shutdown, uvicorn cancels the streams still running after
+its 30 s grace period, runs the lifespan shutdown and exits without waiting for
+them; `Proxy.aclose()`, called from the lifespan shutdown, therefore waits for
+them to end before closing the pool. Without that wait, a cut stream would
+never log its `request finished` line (revised Dec 13, 2026).

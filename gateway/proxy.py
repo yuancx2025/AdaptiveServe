@@ -28,6 +28,7 @@ import time
 from collections.abc import Awaitable, Callable, MutableMapping
 from dataclasses import dataclass
 from enum import StrEnum
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, Protocol
 
 import httpx
@@ -69,13 +70,19 @@ class Outcome(StrEnum):
     """How a proxied request ended. Logged on every request; later the metrics label."""
 
     OK = "ok"
+    # The upstream answered with an HTTP error, relayed to the client as is.
+    # 4xx is usually the request's fault; 5xx is the worker's.
+    UPSTREAM_4XX = "upstream_4xx"
+    UPSTREAM_5XX = "upstream_5xx"
     BAD_REQUEST = "bad_request"
     NO_WORKER = "no_worker"
     CLIENT_CANCELLED = "client_cancelled"
-    UPSTREAM_ERROR = "upstream_error"
+    UPSTREAM_ERROR = "upstream_error"  # transport failure: connect error, reset, protocol error
     UPSTREAM_IDLE = "upstream_idle_timeout"
     REQUEST_TIMEOUT = "request_timeout"
     CLIENT_WRITE = "client_write_error"
+    CANCELLED = "cancelled"  # the request task itself was cancelled (server shutdown)
+    INTERNAL_ERROR = "internal_error"  # an unexpected exception: a bug
 
 
 @dataclass
@@ -104,11 +111,24 @@ Hook = Callable[[RequestState], None]
 @dataclass
 class Hooks:
     """Optional callbacks. They run on the event loop, so they must be fast and
-    must not block or await anything."""
+    must not block or await anything.
+
+    Lifecycle contract (enforced by tests/unit/test_proxy.py::test_request_lifecycle):
+      - worker_picked runs at most once, and rs.worker is set exactly when it
+        ran. A worker slot reserved at pick time (Week 2) must therefore be
+        released exactly when rs.worker is not None.
+      - stream_end runs exactly once per request, last: after every task and
+        upstream response the request opened has finished, and with
+        rs.outcome set. That is the place to release a reservation.
+      - failure runs when the proxy itself ends a request early (bad request,
+        no worker, timeouts, transport errors, client gone). It does not run
+        for an HTTP error the worker sent (relayed as is; see rs.outcome), a
+        server shutdown or a bug.
+    """
 
     worker_picked: Hook | None = None
     first_byte: Hook | None = None
-    stream_end: Hook | None = None  # always called exactly once
+    stream_end: Hook | None = None
     failure: Hook | None = None
 
 
@@ -166,14 +186,29 @@ class Proxy:
             # clusters often set.
             trust_env=False,
             follow_redirects=False,
+            # This one client is shared by every request, and httpx keeps the
+            # cookies a response sets and sends them on later requests: one
+            # client's session cookie would reach the worker on another
+            # client's request. A jar that refuses every cookie stops that;
+            # Cookie and Set-Cookie headers still pass through untouched.
+            cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
         )
         # Drop httpx's default headers (Accept-Encoding: gzip, User-Agent, ...)
         # so the upstream sees exactly the client's headers and never
         # compresses a response we did not ask to compress.
         for name in list(self.client.headers.keys()):
             del self.client.headers[name]
+        self._requests: set[asyncio.Task[Any]] = set()  # tasks running __call__
 
     async def aclose(self) -> None:
+        """Closes the upstream pool, after the requests still running have ended.
+
+        At shutdown, uvicorn cancels the requests that outlive its grace
+        period, runs the lifespan shutdown (which calls this) and then exits
+        without waiting for those requests to unwind. Waiting here is what lets
+        them close their upstream responses and run stream_end (and log)."""
+        if self._requests:
+            await asyncio.wait(set(self._requests), timeout=_DRAIN_TIMEOUT)
         await self.client.aclose()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -185,10 +220,20 @@ class Proxy:
             path=scope["path"],
             start=time.monotonic(),
         )
+        task = asyncio.current_task()
+        if task is not None:
+            self._requests.add(task)
         try:
             await self._serve(scope, receive, send, rs)
+        except asyncio.CancelledError as e:
+            self._end_unexpectedly(rs, Outcome.CANCELLED, e)
+            raise
+        except Exception as e:
+            self._end_unexpectedly(rs, Outcome.INTERNAL_ERROR, e)
+            raise
         finally:
             self._finish(rs)
+            self._requests.discard(task)
 
     async def _serve(self, scope: Scope, receive: Receive, send: Send, rs: RequestState) -> None:
         # The body is read into memory on purpose: Week 3 hashes the prompt
@@ -220,21 +265,20 @@ class Proxy:
 
         # Race the relay against the client going away. uvicorn's send() is a
         # silent no-op after a disconnect, so a watcher is the only reliable
-        # signal. Cancelling the relay exits `client.stream(...)`, which closes
-        # the upstream connection, which makes the worker stop generating.
-        relay = asyncio.create_task(self._relay(scope, send, body, worker, rs))
-        watcher = asyncio.create_task(_wait_disconnect(receive))
-        try:
-            await asyncio.wait({relay, watcher}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            watcher.cancel()
-            if not relay.done():
-                relay.cancel()
-        try:
-            await relay
-        except asyncio.CancelledError:
-            if _being_cancelled():
-                raise  # the server is shutting down: let it propagate
+        # signal. Cancelling the relay closes the upstream response, which
+        # closes the connection, which makes the worker stop generating.
+        #
+        # The TaskGroup owns both tasks: it does not exit until both have
+        # finished, even when this request task is itself cancelled (uvicorn
+        # does that at shutdown). It then re-raises the CancelledError. So
+        # stream_end, in __call__, always runs after the upstream cleanup.
+        async with asyncio.TaskGroup() as tg:
+            relay = tg.create_task(self._relay(scope, send, body, worker, rs))
+            watcher = tg.create_task(_wait_disconnect(receive))
+            # Whichever finishes first stops the other.
+            relay.add_done_callback(lambda _: watcher.cancel())
+            watcher.add_done_callback(lambda _: relay.cancel())
+        if relay.cancelled():
             self._mark(rs, Outcome.CLIENT_CANCELLED, _ClientGone("client disconnected"))
 
     async def _relay(self, scope: Scope, send: Send, body: bytes, worker: Worker, rs: RequestState) -> None:
@@ -270,7 +314,7 @@ class Proxy:
                         await self._send(send, {"type": "http.response.body", "body": chunk, "more_body": True})
                         rs.bytes += len(chunk)
                     await self._send(send, {"type": "http.response.body", "body": b"", "more_body": False})
-                    rs.outcome = Outcome.OK
+                    rs.outcome = _relayed_outcome(resp.status_code)
                 finally:
                     await resp.aclose()
         except _ClientWriteError as e:
@@ -337,6 +381,14 @@ class Proxy:
         if self.hooks.failure:
             self.hooks.failure(rs)
 
+    def _end_unexpectedly(self, rs: RequestState, outcome: Outcome, err: BaseException) -> None:
+        """Records why a request was cut short by something other than the
+        client or the worker, unless it had already ended (e.g. it completed
+        just before the server cancelled it)."""
+        if rs.outcome is None:
+            rs.outcome, rs.err = outcome, err
+            rs.truncated = rs.status != 0
+
     def _finish(self, rs: RequestState) -> None:
         if self.hooks.stream_end:
             self.hooks.stream_end(rs)
@@ -365,10 +417,21 @@ class Proxy:
 
 # --- helpers
 
+# How long aclose() waits for in-flight requests. Requests it waits for have
+# normally been cancelled already, so they end within milliseconds; the bound
+# only stops a stuck one from hanging shutdown.
+_DRAIN_TIMEOUT = 5.0
 
-def _being_cancelled() -> bool:
-    task = asyncio.current_task()
-    return task is not None and task.cancelling() > 0
+
+def _relayed_outcome(status: int) -> Outcome:
+    """Outcome of a response relayed in full. A complete 4xx/5xx is a working
+    transport but a failed request: a health check (Week 5) should count 5xx
+    against the worker, never 4xx."""
+    if status >= 500:
+        return Outcome.UPSTREAM_5XX
+    if status >= 400:
+        return Outcome.UPSTREAM_4XX
+    return Outcome.OK
 
 
 async def _read_body(receive: Receive, limit: int) -> bytes:

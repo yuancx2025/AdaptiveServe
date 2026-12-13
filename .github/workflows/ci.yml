@@ -1,0 +1,31 @@
+# CPU-only checks: lint, unit + e2e tests (asyncio debug mode), and the smoke
+# test (mockworker + gateway over real sockets). No GPU, no vLLM.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.11 is the floor in pyproject.toml; the cluster runs 3.12.
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+      - run: uv sync --locked
+      - run: make lint
+      - run: make test
+      - run: make smoke

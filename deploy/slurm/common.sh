@@ -84,17 +84,49 @@ scrape_metrics() {
   curl -fsS "$1" >"$2" || echo "metrics scrape failed: $1" >&2
 }
 
+# prefix_cache_evidence: copies the prefix-cache counters from the start and end
+# /metrics scrapes into one file (kept by sanitize.py), so the report can show
+# that no run was served from the cache. Names vary across vLLM versions.
+prefix_cache_evidence() {
+  grep -E '^vllm:prefix_cache_(queries|hits)' vllm-metrics-start.txt vllm-metrics-end.txt \
+    >vllm-metrics-prefix-cache.txt \
+    || echo "no vllm:prefix_cache_* counters in /metrics; check the names for this vLLM version" >&2
+}
+
+FAILED_RUNS=()
+
 # bench NAME BASE_URL [extra vllm bench serve args...]
+# Returns nonzero if `vllm bench serve` fails, and records NAME in FAILED_RUNS.
+# Under `set -e` a bare call therefore stops the job (right for the warm-up:
+# a sweep after a failed warm-up measures a cold server). Sweeps call
+# `bench ... || continue` to record the failure and go on.
+# `vllm bench` exits 0 even when some requests fail: summarize.py checks that.
 bench() {
   local name=$1 base_url=$2
   shift 2
-  vllm bench serve --backend openai --model "$MODEL" \
+  if ! vllm bench serve --backend openai --model "$MODEL" \
     --base-url "$base_url" --endpoint /v1/completions \
     --dataset-name random --seed "${SEED:-1}" \
     --percentile-metrics ttft,tpot,itl,e2el --metric-percentiles 50,95,99 \
     --save-result --result-dir "$RUN_DIR/results" --result-filename "$name.json" \
-    "$@" 2>&1 | tee "$RUN_DIR/results/$name.log" \
-    || echo "bench $name failed; continuing with the rest of the sweep" >&2
+    "$@" 2>&1 | tee "$RUN_DIR/results/$name.log"; then
+    echo "bench $name failed" >&2
+    FAILED_RUNS+=("$name")
+    return 1
+  fi
+}
+
+# finish: call last. If any run failed, lists them in failed-runs.json (kept
+# by sanitize.py; outside results/ so summarize.py does not read it as a run)
+# and exits 1, so the Slurm job shows FAILED rather than COMPLETED.
+finish() {
+  if (( ${#FAILED_RUNS[@]} )); then
+    python -c 'import json, sys; print(json.dumps({"failed_runs": sys.argv[1:]}))' "${FAILED_RUNS[@]}" \
+      >"$RUN_DIR/failed-runs.json"
+    echo "failed runs: ${FAILED_RUNS[*]} (see failed-runs.json)" >&2
+    exit 1
+  fi
+  echo "done: $RUN_DIR"
 }
 
 write_manifest() {

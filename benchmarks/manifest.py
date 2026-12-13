@@ -5,6 +5,9 @@ usernames, so the manifest can be committed after sanitize.py.
 
     python benchmarks/manifest.py --run-dir runs/X --experiment week1-baseline \
         --param seed=1 --param input_lens="128 512"
+
+--gateway-python PATH also records the package versions of the gateway's own
+environment, which can differ from vLLM's.
 """
 
 from __future__ import annotations
@@ -18,6 +21,19 @@ from importlib import metadata
 from pathlib import Path
 
 PACKAGES = ("vllm", "torch", "transformers", "nixl")
+# uvicorn runs on uvloop and parses HTTP with httptools when they are
+# installed (h11 otherwise), which changes the gateway's overhead.
+GATEWAY_PACKAGES = ("httpx", "uvicorn", "uvloop", "httptools", "h11")
+_VERSIONS_SNIPPET = """
+import json, platform, sys
+from importlib import metadata
+def version(pkg):
+    try:
+        return metadata.version(pkg)
+    except metadata.PackageNotFoundError:
+        return None
+print(json.dumps({"python": platform.python_version(), **{p: version(p) for p in sys.argv[1:]}}))
+"""
 ENV_KEYS = ("MODEL", "MODEL_REVISION", "VLLM_ARGS", "VLLM_USE_FLASHINFER_SAMPLER", "NCCL_NET")
 
 
@@ -60,11 +76,21 @@ def versions() -> dict:
     return out
 
 
+def gateway_versions(python: str) -> dict:
+    """Package versions in another interpreter's environment. Records no path:
+    manifests get committed."""
+    try:
+        return json.loads(run([python, "-c", _VERSIONS_SNIPPET, *GATEWAY_PACKAGES]))
+    except json.JSONDecodeError:
+        return {"error": "the gateway Python did not run"}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run-dir", required=True, type=Path)
     ap.add_argument("--experiment", required=True)
     ap.add_argument("--param", action="append", default=[], help="key=value, repeatable")
+    ap.add_argument("--gateway-python", default="", help="interpreter the gateway runs with (empty: skip)")
     args = ap.parse_args()
 
     repo = Path(os.environ.get("REPO_DIR", Path(__file__).resolve().parents[1]))
@@ -81,6 +107,7 @@ def main() -> None:
         },
         "gpus": gpus(),
         "versions": versions(),
+        **({"gateway_versions": gateway_versions(args.gateway_python)} if args.gateway_python else {}),
         "config": {k: os.environ.get(k) for k in ENV_KEYS},
         "params": params,
     }
