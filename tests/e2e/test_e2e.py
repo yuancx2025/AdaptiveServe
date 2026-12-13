@@ -6,13 +6,15 @@ Week 1 streaming contract:
   3. a worker crash mid-stream truncates the stream (no [DONE]);
   4. a silent worker is cut off by the idle timer;
   5. long streams survive the body-read timeout (there is no whole-response
-     timeout anywhere).
+     timeout anywhere);
+  6. concurrent streams progress together on the gateway's one event loop.
 """
 
 from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import httpx
@@ -113,3 +115,17 @@ def test_long_stream_outlives_body_timeout(serve) -> None:
     events, status, err = stream(s.gateway, 8, {"X-Mock-ITL-Ms": "100"})
     assert err is None and status == 200, err
     assert len(events) == 9 and events[8].data == "[DONE]", "a ~800 ms stream must complete"
+
+
+def test_concurrent_streams_progress_independently(serve) -> None:
+    s = new_stack(serve)
+    with ThreadPoolExecutor(2) as pool:
+        runs = [pool.submit(stream, s.gateway, 8, {"X-Mock-ITL-Ms": "50"}) for _ in range(2)]
+        results = [r.result() for r in runs]
+    for events, status, err in results:
+        assert err is None and status == 200, err
+        assert len(events) == 9 and events[-1].data == "[DONE]"
+    (a, _, _), (b, _, _) = results
+    # Each stream takes ~400 ms. If the gateway served them one after the
+    # other, one would start only after the other ended.
+    assert max(a[0].at, b[0].at) < min(a[-1].at, b[-1].at), "the streams did not overlap"

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -163,3 +165,250 @@ def test_status_line_is_sent_before_the_first_token(serve) -> None:
 def test_target_url_joins_base_path(base: str, raw_path: bytes, query: bytes, want: str) -> None:
     scope = {"path": raw_path.decode(), "raw_path": raw_path, "query_string": query}
     assert str(_target_url(httpx.URL(base), scope)) == want
+
+
+@pytest.mark.parametrize(
+    ("status", "outcome"),
+    [(400, Outcome.UPSTREAM_4XX), (429, Outcome.UPSTREAM_4XX), (500, Outcome.UPSTREAM_5XX)],
+)
+def test_upstream_http_status_is_relayed_and_classified(serve, status: int, outcome: Outcome) -> None:
+    """An HTTP error from the worker reaches the client untouched, but is not counted as a success."""
+    body = b'{"error":"boom"}\n'
+
+    async def upstream(scope, receive, send) -> None:
+        if scope["type"] != "http":
+            return
+        await read_all(receive)
+        headers = [(b"content-type", b"application/json")]
+        await send({"type": "http.response.start", "status": status, "headers": headers})
+        await send({"type": "http.response.body", "body": body})
+
+    gw, ended = gateway(serve, serve(upstream, lifespan="off"))
+    r = httpx.post(gw + "/v1/completions", content=b"{}", trust_env=False)
+    assert (r.status_code, r.content) == (status, body)
+    rs = ended.wait_first()
+    assert (rs.outcome, rs.status, rs.truncated) == (outcome, status, False)
+
+
+def test_upstream_cookies_do_not_leak_between_clients(serve) -> None:
+    """The proxy shares one upstream client. A cookie the worker sets for one
+    client must never be sent upstream on another client's request."""
+    seen: list[bytes | None] = []
+
+    async def upstream(scope, receive, send) -> None:
+        if scope["type"] != "http":
+            return
+        seen.append(dict(scope["headers"]).get(b"cookie"))
+        await read_all(receive)
+        headers = [(b"set-cookie", b"session=client-a; Path=/")]
+        await send({"type": "http.response.start", "status": 200, "headers": headers})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    gw, _ = gateway(serve, serve(upstream, lifespan="off"))
+    # httpx.post makes a fresh client each time: three unrelated clients.
+    a = httpx.post(gw + "/v1/completions", content=b"{}", trust_env=False)
+    httpx.post(gw + "/v1/completions", content=b"{}", trust_env=False)
+    httpx.post(gw + "/v1/completions", content=b"{}", headers={"Cookie": "mine=c"}, trust_env=False)
+    assert a.headers["set-cookie"].startswith("session=client-a"), "Set-Cookie must still reach the client"
+    assert seen == [None, None, b"mine=c"]
+
+
+# --- Request lifecycle
+#
+# These tests call the Proxy ASGI app directly with a fake client (receive and
+# send), in front of a real mock worker over sockets. Going through uvicorn
+# would not do: only here can the test own the request task (to cancel it, as
+# uvicorn does at shutdown) or make send() hang (a client that stops reading).
+
+
+class _NoWorker:
+    def pick(self, scope, body: bytes) -> Worker | None:
+        return None
+
+
+@dataclass
+class Lifecycle:
+    """What one request did, as seen by the hooks and the fake client."""
+
+    ended: list[RequestState] = field(default_factory=list)
+    picked: int = 0
+    status: int | None = None  # status line the client got
+    task_cancelled: bool = False  # CancelledError reached the caller
+    ended_when_closed: int | None = None  # stream_end calls when aclose() returned (shutdown case)
+    # Snapshot taken inside stream_end:
+    pending_tasks: list[str] = field(default_factory=list)
+    open_upstream_responses: int = 0
+
+
+async def _run(
+    cfg: Config,
+    worker: Worker | None,
+    *,
+    body: bytes | None,
+    headers: list[tuple[bytes, bytes]],
+    disconnect_after: int | None,
+    block_send: bool,
+    cancel_after_first_chunk: bool,
+) -> Lifecycle:
+    """One request through the proxy. body=None: the client never finishes
+    sending it. disconnect_after: the client hangs up after this many body
+    chunks (0: right after the status line). block_send: the client stops
+    reading at the first body chunk."""
+    out = Lifecycle()
+    main = asyncio.current_task()
+    responses: list[httpx.Response] = []
+
+    def picked(rs: RequestState) -> None:
+        out.picked += 1
+
+    def ended(rs: RequestState) -> None:
+        out.ended.append(rs)
+        this = asyncio.current_task()
+        others = [t for t in asyncio.all_tasks() if t is not this and t is not main and not t.done()]
+        out.pending_tasks = [t.get_coro().__qualname__ for t in others]
+        out.open_upstream_responses = sum(not r.is_closed for r in responses)
+
+    picker = StaticPicker(worker) if worker else _NoWorker()
+    proxy = Proxy(cfg, picker, Hooks(worker_picked=picked, stream_end=ended))
+    # The one reach inside: record upstream responses, to check they are
+    # closed by the time stream_end runs.
+    upstream_send = proxy.client.send
+
+    async def recording_send(request: httpx.Request, **kw: Any) -> httpx.Response:
+        resp = await upstream_send(request, **kw)
+        responses.append(resp)
+        return resp
+
+    proxy.client.send = recording_send  # type: ignore[method-assign]
+
+    gone, first_chunk = asyncio.Event(), asyncio.Event()
+    body_sent, chunks = False, 0
+
+    async def receive() -> dict[str, Any]:
+        nonlocal body_sent
+        if not body_sent:
+            if body is None:
+                await asyncio.Event().wait()  # never arrives
+            body_sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await gone.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(msg: dict[str, Any]) -> None:
+        nonlocal chunks
+        if msg["type"] == "http.response.start":
+            out.status = msg["status"]
+            if disconnect_after == 0:
+                gone.set()
+        elif msg.get("body"):
+            chunks += 1
+            first_chunk.set()
+            if block_send:
+                await asyncio.Event().wait()  # never reads again
+            if disconnect_after and chunks >= disconnect_after:
+                gone.set()
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/completions",
+        "raw_path": b"/v1/completions",
+        "query_string": b"",
+        "headers": [(b"content-type", b"application/json"), *headers],
+    }
+    task = asyncio.create_task(proxy(scope, receive, send))
+    try:
+        async with asyncio.timeout(5):  # a hang fails the test instead of stalling it
+            if cancel_after_first_chunk:
+                # What uvicorn does at shutdown: cancel the running request,
+                # run the lifespan shutdown (proxy.aclose()) at once, then
+                # exit without waiting for the request to unwind.
+                await first_chunk.wait()
+                task.cancel()
+                await proxy.aclose()
+                out.ended_when_closed = len(out.ended)
+            await task
+    except asyncio.CancelledError:
+        out.task_cancelled = True
+    finally:
+        await proxy.aclose()
+    return out
+
+
+@dataclass(frozen=True)
+class Case:
+    id: str
+    outcome: Outcome
+    picked: bool  # a worker was chosen: Week 2 reserves a slot here and must release it
+    status: int  # status line the client got
+    upstream: str = "mock"  # "mock", "down" (nothing listens) or "none" (picker has no worker)
+    cfg: dict[str, Any] = field(default_factory=dict)
+    stream: bool = True
+    max_tokens: int = 1000  # long enough that the stream is still running when the case acts
+    mock_headers: dict[str, str] = field(default_factory=dict)
+    no_body: bool = False
+    disconnect_after: int | None = None
+    block_send: bool = False
+    cancel_after_first_chunk: bool = False
+
+
+SLOW_PREFILL = {"X-Mock-TTFT-Ms": "3000"}
+
+LIFECYCLE_CASES = [
+    Case("completed", Outcome.OK, True, 200, max_tokens=3),
+    Case("body_too_large", Outcome.BAD_REQUEST, False, 413, cfg={"max_body_bytes": 10}),
+    Case("body_too_slow", Outcome.BAD_REQUEST, False, 408, cfg={"body_timeout": 0.2}, no_body=True),
+    Case("no_worker", Outcome.NO_WORKER, False, 503, upstream="none"),
+    Case("upstream_down", Outcome.UPSTREAM_ERROR, True, 502, upstream="down"),
+    Case(
+        "timeout_before_headers",
+        Outcome.REQUEST_TIMEOUT,
+        True,
+        504,
+        cfg={"request_timeout": 0.2},
+        stream=False,  # the mock sends no headers until the whole answer is ready
+        mock_headers=SLOW_PREFILL,
+    ),
+    Case("idle_mid_stream", Outcome.UPSTREAM_IDLE, True, 200, cfg={"idle_timeout": 0.2}, mock_headers=SLOW_PREFILL),
+    Case("disconnect_in_prefill", Outcome.CLIENT_CANCELLED, True, 200, mock_headers=SLOW_PREFILL, disconnect_after=0),
+    Case("disconnect_in_decode", Outcome.CLIENT_CANCELLED, True, 200, disconnect_after=3),
+    Case("client_write_timeout", Outcome.CLIENT_WRITE, True, 200, cfg={"write_timeout": 0.2}, block_send=True),
+    Case("request_task_cancelled", Outcome.CANCELLED, True, 200, cancel_after_first_chunk=True),
+]
+
+
+@pytest.mark.parametrize("case", LIFECYCLE_CASES, ids=lambda c: c.id)
+def test_request_lifecycle(serve, case: Case) -> None:
+    """Every path a request can end on calls stream_end exactly once, with an
+    outcome, after everything the request started upstream is closed. Week 2
+    releases a worker reservation there, so this is the contract it relies on."""
+    worker = None
+    if case.upstream == "mock":
+        worker = Worker("w0", httpx.URL(serve(MockServer(MockConfig(ttft=0.02, itl=0.02)), lifespan="off")))
+    elif case.upstream == "down":
+        worker = Worker("w0", httpx.URL("http://127.0.0.1:1"))
+    body = json.dumps({"model": "mock", "stream": case.stream, "max_tokens": case.max_tokens}).encode()
+    headers = [(k.lower().encode(), v.encode()) for k, v in case.mock_headers.items()]
+
+    got = asyncio.run(
+        _run(
+            Config(**case.cfg),
+            worker,
+            body=None if case.no_body else body,
+            headers=headers,
+            disconnect_after=case.disconnect_after,
+            block_send=case.block_send,
+            cancel_after_first_chunk=case.cancel_after_first_chunk,
+        )
+    )
+
+    assert len(got.ended) == 1, f"stream_end called {len(got.ended)} times"
+    rs = got.ended[0]
+    assert rs.outcome is case.outcome
+    assert got.status == case.status
+    assert got.picked == int(case.picked) and (rs.worker is not None) == case.picked
+    assert got.pending_tasks == [], "stream_end ran before the request's tasks finished"
+    assert got.open_upstream_responses == 0, "stream_end ran before the upstream response was closed"
+    assert got.task_cancelled == case.cancel_after_first_chunk, "CancelledError must reach the caller, and only then"
+    if case.cancel_after_first_chunk:
+        assert got.ended_when_closed == 1, "aclose() returned before the cancelled request ended"

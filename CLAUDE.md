@@ -48,6 +48,9 @@ Don't build later-week features unless asked.
   admission, metrics), matching the paths in the weekly plan.
 - Tests: `tests/unit/` per module, `tests/e2e/` only for multi-component tests.
   Tests use real sockets (`serve` fixture in tests/conftest.py), not ASGITransport.
+  One exception: request-lifecycle tests (`tests/unit/test_proxy.py`) call the
+  Proxy directly with a fake client, because only there can a test cancel the
+  request task or make `send()` hang. Their upstream is still a real socket.
 - Runtime deps (`[project] dependencies`) stay minimal: uvicorn + httpx. Analysis
   libraries go in the `analysis` group, never in the request path. vLLM is
   installed on the cluster, not via pyproject.toml.
