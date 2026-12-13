@@ -81,7 +81,7 @@ curl -N localhost:8080/v1/completions -H 'Content-Type: application/json' \
 cp deploy/slurm/site.env.example deploy/slurm/site.env   # fill in; gitignored
 deploy/slurm/submit.sh deploy/slurm/week1-baseline.sbatch
 python benchmarks/sanitize.py runs/<run-dir>          # -> experiments/raw/<run-dir>
-python benchmarks/summarize.py experiments/raw/<run-dir>/results
+python benchmarks/summarize.py experiments/raw/<run-dir>/results --expect-output-len 128   # exits 1 on incomplete runs
 ```
 
 The gateway job (`gateway-overhead.sbatch`) runs `python -m gateway` with

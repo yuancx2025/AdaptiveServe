@@ -7,8 +7,21 @@ Status: template, fill in after `deploy/slurm/week1-baseline.sbatch` runs.
 - Model / revision:
 - GPU / driver / vLLM / PyTorch: (copy from the run's `manifest.json`)
 - vLLM flags:
-- Workload: random dataset, output length fixed with `--ignore-eos`, seed:
+- Workload: random dataset, output length fixed with `--ignore-eos`, a
+  different seed per run (base seed: )
 - Run directory: `experiments/raw/<run>/`
+
+## 0. Did each run measure what it was meant to?
+
+`python benchmarks/summarize.py experiments/raw/<run>/results --expect-output-len 128`
+exits 1 and names any run that lost requests or produced the wrong output
+length. A run listed in `failed-runs.json` did not finish at all.
+
+- Runs with completed < num_prompts: (none / list)
+- Mean input tokens per request vs. the requested length (re-tokenization can
+  shift it slightly): (from summary.csv)
+- Prefix-cache hits during the job (`vllm-metrics-prefix-cache.txt`, end
+  minus start; should be ≈ 0):
 
 ## 1. TTFT vs. prompt length (concurrency 1)
 
@@ -20,8 +33,15 @@ Status: template, fill in after `deploy/slurm/week1-baseline.sbatch` runs.
 | 2048 | | | |
 | 3072 | | | |
 
-What to look for: TTFT is prefill, which is compute-bound and should grow
-roughly linearly with prompt length. TPOT should barely move.
+What to look for: at concurrency 1 there is no queueing, so TTFT is mostly
+prefill, plus fixed per-request costs (tokenization, scheduling, the first
+decode step, HTTP) that matter most at short prompts. Prefill is
+compute-bound: the matrix multiplications grow linearly with prompt length
+and attention grows quadratically, which stays a small term at these
+lengths. TPOT should rise
+only slightly with context: each decode step reads all the weights (~16.4 GB)
+plus the prompt's KV cache, which at 3072 tokens is 3072 × 144 KiB ≈ 0.45 GB,
+about 3% more.
 
 ## 2. Concurrency sweep (512 in / 128 out)
 
@@ -50,4 +70,6 @@ total throughput almost for free until KV reads and compute catch up. See
 ## Limitations
 
 - Single run per point; variability not yet measured.
+- TTFT is measured at the client, so it includes HTTP and the first decode
+  step, not prefill alone.
 - `--enforce-eager` (no CUDA graphs).
