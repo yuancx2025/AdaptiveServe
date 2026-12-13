@@ -27,6 +27,19 @@ Don't build later-week features unless asked.
 - `make run-mock` / `make run-gateway`: run them by hand (ports 8000 / 8080)
 - `uv sync` creates `.venv`; `uv sync --group analysis` adds numpy/pandas/matplotlib
 
+## Verification
+
+- `make test` proves the code from inside; the project `verify` skill
+  (`.claude/skills/verify/`) proves it from outside, by launching a disposable
+  mockworker + gateway stack and driving it with curl. Use it after any change
+  to `gateway/` or `mockworker/` before saying a behavior works.
+- The feature map (`.claude/skills/verify/features/`) is the maintained list of
+  user-facing behaviors. A change that adds or alters one updates or adds its
+  feature file in the same commit. Audit the whole map with
+  `/pstack:maintain-verification-skill` at each weekly gate.
+- Evidence goes to `runs/verify/` (gitignored). Results are mock-backed: label
+  them so, and report GPU/cluster paths as unreachable locally.
+
 ## Layout rules
 
 - One uv project at the root, run from the repo root (`package = false`):
