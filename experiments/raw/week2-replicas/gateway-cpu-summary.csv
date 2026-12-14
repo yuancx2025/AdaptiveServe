@@ -1,0 +1,4 @@
+cell,samples,median_pct_one_core,p95_pct_one_core,peak_pct_one_core
+B_c64_r1,122,25,30,33
+B_c64_r2,123,24,29,32
+B_c64_r3,123,25,30,31

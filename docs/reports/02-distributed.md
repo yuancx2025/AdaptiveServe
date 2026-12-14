@@ -1,10 +1,8 @@
 # Report 02: Two vLLM replicas behind the gateway
 
 **Predictions recorded on December 14, 2026, before any two-GPU run.**
-The predictions are committed first, so that the measured results can be
-compared with what was expected rather than explained after the fact. The
-results, the excluded runs and the drill timelines will be added after
-`week2-replicas.sbatch` and `week2-drills.sbatch` finish.
+The measured results, exclusions, and failure timelines are in the results
+section below.
 
 Two questions:
 
@@ -181,7 +179,124 @@ generation checks. The placement evidence recorded one engine on each GPU,
 with 43,464 MiB used by each engine and 192,000 KV-cache tokens per replica.
 Four serial streams per policy ended with `[DONE]`. Both policies produced
 the sequence A, B, A, B, the expected tie-break when each request finishes
-before the next one starts.
+before the next one starts. A subsequent concurrent check held A open and
+advanced the policy cursor with a short request to B. Least-request sent the
+next request to B again, yielding A, B, B across the three requests.
 
-The benchmark sweep, concurrent least-request check, and failure drills
-remain to be verified.
+### Fixed-length replica sweep
+
+All 33 cells passed the expected-result and route-snapshot checks. The table
+shows medians across the three runs at each concurrency. Speedup divides
+the two-replica median by the one-replica median.
+
+| Concurrency | One replica, output tok/s | Two RR replicas, output tok/s | Speedup | One / two p95 TTFT |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 62.00 | 61.92 | 1.00× | 46 / 48 ms |
+| 8 | 437.34 | 463.95 | 1.06× | 259 / 139 ms |
+| 16 | 788.95 | 880.73 | 1.12× | 510 / 264 ms |
+| 32 | 793.20 | 1,577.21 | 1.99× | 3,072 / 482 ms |
+| 64 | 791.43 | 1,575.74 | 1.99× | 8,305 / 3,189 ms |
+
+At 32 concurrent requests the single engine had 16 running and up to 16
+waiting. Round robin split the work evenly and both engines recorded zero
+waiting at p95 across all three rounds. At 64 clients the single engine's
+p95 queue was 48 requests. Each of the two engines had a p95 queue of 16
+to 24 requests. Median absolute disagreement between gateway reservations
+and the sum of engine running and waiting counts was zero in the recorded
+windows.
+
+At concurrency 32 on identical replicas, least-request delivered 1,520.56
+output tokens/s against round robin's 1,577.21. Least-request throughput
+was lower by 2.9–3.7% across the three paired rounds. Median p95 TTFT was
+491 ms with least-request and 482 ms with round robin. This fixed-length
+comparison shows a small round-robin advantage in this configuration.
+At concurrency 64, the gateway used 29–30% of one core at p95 and peaked
+at 33%, below the CPU threshold in the predictions.
+
+[Sanitized replica metrics, manifest, and physical placement](../../experiments/raw/week2-replicas/)
+
+### Direct versus gateway
+
+All six runs completed 200 requests at the offered rate of 4 requests/s.
+Median output throughput across three runs was 491.46 tokens/s direct and
+491.33 through the gateway. The median paired gateway-minus-direct change
+was −0.26 ms for p95 TTFT (range −0.39 to +10.47 ms) and +0.30 ms for p95
+time per output token (range −0.09 to +0.55 ms). The three pairs support
+similar throughput at this offered load. Tail-latency differences varied
+between pairs.
+
+[Sanitized manifest and per-run overhead metrics](../../experiments/raw/week2-overhead/)
+
+### Client cancellation
+
+The client interrupted a decoding stream on replica A. The gateway logged
+`client_cancelled` with a truncated 200 response. The gateway reservation
+and the engine's running gauge both fell from one to zero by the first
+sample after disconnect, 0.242 s later. Engine waiting stayed at zero. The
+exported abort counter remained at zero and the logs contained no abort
+line for that attempt. The streamed bytes and the running gauge provide
+the cancellation evidence.
+
+[Sanitized cancellation evidence](../../experiments/raw/week2-drills/cancellation-gauges.csv)
+
+### Replica kill and restart
+
+The job killed replica B during load. Its GPU was free in 0.440 s, and
+the gateway excluded B after 3.287 s. Before exclusion, 12 requests got
+HTTP 502 on refused connections, and three previously started streams
+on B were truncated. While B was marked down, replica A completed 155
+requests and B finished none. Both gateway reservation counts were zero
+after the kill workload.
+
+After restart, B passed the gateway probe after 39.858 s. The recovery
+streams went B, A, B, A and all reached `[DONE]`.
+
+[Sanitized failure timeline and outcome counts](../../experiments/raw/week2-drills/kill-timeline.csv)
+
+### Variable output and unequal capacity
+
+Both H1 and H2 completed all four paired policy cells. Values below are
+medians of the two run summaries at concurrency 32. TTFT is time to first
+token. TPOT is time per output token.
+
+| Condition | RR output tok/s | LR output tok/s | RR p95 TTFT | LR p95 TTFT | RR p95 TPOT | LR p95 TPOT |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| H1, variable output | 1,607 | 1,650 | 583 ms | 322 ms | 18.67 ms | 19.13 ms |
+| H2, B limited to 8 running sequences | 858 | 1,152 | 5,115 ms | 2,692 ms | 18.47 ms | 19.47 ms |
+
+For H1, least-request raised output throughput about 2.7% and reduced
+p95 TTFT about 45%. The p95 end-to-end latency remained near 4.26 s for both
+policies. Across the two runs, per-engine p95 waiting reached four requests
+under round robin and was zero under least-request.
+
+For H2, least-request raised throughput 34% and reduced p95 TTFT 47%.
+It sent 407 and 408 of 640 requests to replica A in the two rounds.
+Round robin sent 320. On the eight-slot replica B, p95 waiting fell from
+16–18 requests to nine. The queueing gain came with a slightly higher
+p95 TPOT. In both H1 and H2, median absolute disagreement between gateway
+reservations and running plus waiting requests was zero in the one-second
+samples for each worker and run. The probes are sequential within a sample,
+so transient counts can differ.
+
+[Sanitized policy measurements and workload samples](../../experiments/raw/week2-drills/)
+
+### v0.2 acceptance
+
+Passed on December 14. Two separate TP=1 GPUs were proven by placement and
+direct completions. Round robin alternated and least-request selected the
+idle engine under load. Real-engine workload samples corroborated gateway
+reservations. The deployment demonstrated client cancellation, worker
+exclusion, service from the surviving engine, and traffic returning after
+restart. All 47 planned performance cells passed strict validation across
+the replica, policy-stress, and overhead jobs.
+
+Early drill launchers stopped at the help-text preflight before measuring
+workloads. The successful retry pinned the corrected script, which leaves
+argument validation to the installed parser. The reported kill run
+intentionally includes its 15 client-visible failures and is excluded from
+steady-state performance comparisons.
+
+The committed evidence includes sanitized manifests, per-cell summary
+columns, placement and routing checks, sampled workload aggregates, and
+drill timelines. The full native results and raw logs remain in the
+cluster job directories.

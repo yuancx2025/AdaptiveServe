@@ -1,0 +1,12 @@
+{
+  "failed_connect_before_health_down": 12,
+  "truncated_on_failed_replica": 3,
+  "survivor_ok_while_failed_replica_down": 155,
+  "failed_replica_responses_while_down": 0,
+  "post_kill_in_flight": {
+    "replica-a": 0,
+    "replica-b": 0
+  },
+  "least_request_busy_routes": ["replica-a", "replica-b", "replica-b"],
+  "recovery_routes": ["replica-b", "replica-a", "replica-b", "replica-a"]
+}
