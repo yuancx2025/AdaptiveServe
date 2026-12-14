@@ -4,7 +4,8 @@ What it does:
   * copies only data files: *.json, *.csv, metrics *.txt, job.sbatch,
     gpu-topology.txt;
     never server logs or slurm-*.out, which contain hostnames and paths;
-  * drops JSON keys that can hold prompt or output text;
+  * drops JSON keys that can hold prompt or output text and Slurm job IDs;
+  * replaces GPU UUIDs with stable per-run aliases for placement evidence;
   * replaces SCRUB_TERMS (from deploy/slurm/site.env or the environment),
     the current username, and home/scratch paths with placeholders;
   * refuses to overwrite an existing destination.
@@ -29,7 +30,10 @@ REPO = Path(__file__).resolve().parents[1]
 DATA_SUFFIXES = {".json", ".csv"}
 METRIC_FILES = re.compile(r"^vllm-metrics-.*\.txt$")
 EXTRA_FILES = {"job.sbatch", "gpu-topology.txt"}
-TEXT_KEYS = {"prompt", "prompts", "generated_texts", "texts", "input", "inputs", "output", "outputs", "messages"}
+PRIVATE_KEYS = {
+    "prompt", "prompts", "generated_texts", "texts", "input", "inputs", "output", "outputs", "messages", "job_id",
+}
+GPU_UUID = re.compile(r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 PATH_PATTERNS = [
     re.compile(r"/(?:home|Users|usr/xtmp|scratch|work|tmp)/[A-Za-z0-9._-]+"),
 ]
@@ -51,7 +55,8 @@ def scrub_terms() -> list[str]:
     return sorted(set(terms), key=len, reverse=True)
 
 
-def scrub_text(text: str, terms: list[str]) -> str:
+def scrub_text(text: str, terms: list[str], gpu_aliases: dict[str, str]) -> str:
+    text = GPU_UUID.sub(lambda m: gpu_aliases.setdefault(m[0].lower(), f"gpu-{len(gpu_aliases) + 1}"), text)
     for pat in PATH_PATTERNS:
         text = pat.sub("<path>", text)
     for term in terms:
@@ -59,11 +64,11 @@ def scrub_text(text: str, terms: list[str]) -> str:
     return text
 
 
-def drop_text_keys(obj):
+def drop_private_keys(obj):
     if isinstance(obj, dict):
-        return {k: drop_text_keys(v) for k, v in obj.items() if k not in TEXT_KEYS}
+        return {k: drop_private_keys(v) for k, v in obj.items() if k not in PRIVATE_KEYS}
     if isinstance(obj, list):
-        return [drop_text_keys(v) for v in obj]
+        return [drop_private_keys(v) for v in obj]
     return obj
 
 
@@ -83,6 +88,7 @@ def main() -> None:
         sys.exit(f"{dest} already exists; remove it first if you mean to replace it")
 
     terms = scrub_terms()
+    gpu_aliases: dict[str, str] = {}
     copied, skipped = 0, 0
     for path in sorted(p for p in src.rglob("*") if p.is_file()):
         rel = path.relative_to(src)
@@ -93,12 +99,12 @@ def main() -> None:
         out.parent.mkdir(parents=True, exist_ok=True)
         if path.suffix == ".json":
             try:
-                data = drop_text_keys(json.loads(path.read_text()))
-                out.write_text(scrub_text(json.dumps(data, indent=2), terms) + "\n")
+                data = drop_private_keys(json.loads(path.read_text()))
+                out.write_text(scrub_text(json.dumps(data, indent=2), terms, gpu_aliases) + "\n")
             except json.JSONDecodeError:
-                out.write_text(scrub_text(path.read_text(), terms))
+                out.write_text(scrub_text(path.read_text(), terms, gpu_aliases))
         elif path.suffix in {".csv", ".txt", ".sbatch"}:
-            out.write_text(scrub_text(path.read_text(), terms))
+            out.write_text(scrub_text(path.read_text(), terms, gpu_aliases))
         else:
             shutil.copy2(path, out)
         copied += 1

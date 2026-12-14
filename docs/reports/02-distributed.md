@@ -1,6 +1,6 @@
 # Report 02: Two vLLM replicas behind the gateway
 
-**Predictions only. Written on December 14, 2026, before any two-GPU run.**
+**Predictions recorded on December 14, 2026, before any two-GPU run.**
 The predictions are committed first, so that the measured results can be
 compared with what was expected rather than explained after the fact. The
 results, the excluded runs and the drill timelines will be added after
@@ -36,16 +36,18 @@ Two questions:
 | --- | --- | --- | --- | ---: |
 | A | replica-a only (replica-b loaded, idle) | RR | 1, 8, 16, 32, 64 | 3 |
 | B | both | RR | 1, 8, 16, 32, 64 | 3 |
-| C | both | LR | 32 | 1 |
+| C | both | LR | 32 | 3 |
 | H1 | both; output length 128 ± 90% | RR and LR | 32 | 2 |
 | H2 | both; replica-b limited to 8 sequences | RR and LR | 32 | 2 |
 
-Rounds alternate the order of A and B: A then B, B then A, A then B. Runs
-with the same round and concurrency share a seed, so A and B serve the same
-prompts. H1 and H2 pair RR and LR the same way.
+The three round orders are A/B/C, C/B/A, and A/C/B. Runs in the same round
+at the same concurrency share a seed. H1 and H2 pair RR and LR the same way.
+H1 holds the input at 512 tokens and varies only the requested output length.
 
-A measured run counts only if `benchmarks/summarize.py --routes` accepts it.
-Every request must complete with the expected output length. No worker may
+For routed measurements, run `benchmarks/summarize.py` with `--routes` and
+`--expected-runs`. Every planned cell needs a result and two route snapshots.
+The completed request count must match the plan. Fixed-length runs also check
+the mean output length against the configured target. No worker may
 change health during the run. Nothing may be in flight in the gateway at
 either end. The gateway must record no outcome other than `ok`. Rejected runs
 will be listed with the reason.
@@ -56,8 +58,13 @@ Reproduce:
 BRINGUP_ONLY=1 GRES=$GPU_GRES_2 deploy/slurm/submit.sh deploy/slurm/week2-replicas.sbatch w2-bringup
 GRES=$GPU_GRES_2 deploy/slurm/submit.sh deploy/slurm/week2-replicas.sbatch
 GRES=$GPU_GRES_2 deploy/slurm/submit.sh deploy/slurm/week2-drills.sbatch
-python benchmarks/summarize.py runs/<replicas-run>/results --expect-output-len 128 --routes runs/<replicas-run>/routes
-python benchmarks/summarize.py runs/<drills-run>/results --routes runs/<drills-run>/routes
+deploy/slurm/submit.sh deploy/slurm/gateway-overhead.sbatch
+python benchmarks/summarize.py runs/<replicas-run>/results --expect-output-len 128 \
+  --routes runs/<replicas-run>/routes --expected-runs runs/<replicas-run>/expected-results.csv
+python benchmarks/summarize.py runs/<drills-run>/results \
+  --routes runs/<drills-run>/routes --expected-runs runs/<drills-run>/expected-results.csv
+python benchmarks/summarize.py runs/<overhead-run>/results --expect-output-len 128 \
+  --expected-runs runs/<overhead-run>/expected-results.csv
 ```
 
 ## Predictions
@@ -155,6 +162,7 @@ two replicas directly, without the gateway.
 
 | File | Contents |
 | --- | --- |
+| `expected-results.csv` | Planned benchmark cells and prompt counts, used to detect missing results |
 | `results/*.json` | `vllm bench serve` results, one per run |
 | `routes/<run>-before.json`, `-after.json` | `/debug/workers` snapshots around each run; `summarize.py --routes` checks them |
 | `route-samples.csv` | 1 Hz: each worker's health and gateway in-flight count, next to vLLM's running and waiting requests and KV usage |
@@ -166,4 +174,14 @@ two replicas directly, without the gateway.
 
 ## Results
 
-Pending the cluster runs.
+### Bring-up, December 14
+
+Two TP=1 Qwen3-8B replicas on separate RTX PRO 6000 GPUs passed direct
+generation checks. The placement evidence recorded one engine on each GPU,
+with 43,464 MiB used by each engine and 192,000 KV-cache tokens per replica.
+Four serial streams per policy ended with `[DONE]`. Both policies produced
+the sequence A, B, A, B, the expected tie-break when each request finishes
+before the next one starts.
+
+The benchmark sweep, concurrent least-request check, and failure drills
+remain to be verified.

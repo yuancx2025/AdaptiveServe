@@ -120,3 +120,31 @@ def test_run_without_route_snapshots_warns(tmp_path: Path) -> None:
     r = summarize(results, "--routes", str(tmp_path / "routes"))
     assert r.returncode == 0
     assert "warning: B_c8_r1: no route snapshots: routing not checked" in r.stderr
+
+
+def expected_runs(tmp_path: Path, data: str) -> Path:
+    plan = tmp_path / "expected-results.csv"
+    plan.write_text("name,num_prompts\n" + data)
+    return plan
+
+
+def test_planned_runs_validate_using_prompt_counts_from_the_plan(tmp_path: Path) -> None:
+    result = {key: value for key, value in COMPLETE.items() if key != "num_prompts"}
+    results = write_runs(tmp_path / "results", B_c8_r1=result)
+    routes = write_routes(tmp_path, "B_c8_r1", [worker("a")], [worker("a", ok=21)])
+    plan = expected_runs(tmp_path, "B_c8_r1,20\n")
+    r = summarize(results, "--routes", str(routes), "--expected-runs", str(plan), "--expect-output-len", "128")
+    assert r.returncode == 0, r.stderr
+    assert r.stderr == ""
+
+
+def test_planned_runs_reject_missing_cells_snapshots_and_bad_totals(tmp_path: Path) -> None:
+    results = write_runs(tmp_path / "results", missing_routes=COMPLETE, wrong_count={**COMPLETE, "completed": 18})
+    routes = write_routes(tmp_path, "wrong_count", [worker("a")], [worker("a", ok=12)])
+    plan = expected_runs(tmp_path, "missing_result,20\nmissing_routes,20\nwrong_count,20\n")
+    r = summarize(results, "--routes", str(routes), "--expected-runs", str(plan))
+    assert r.returncode == 1
+    assert "INCOMPLETE: missing_result: no result JSON" in r.stderr
+    assert "INCOMPLETE: missing_routes: no route snapshots" in r.stderr
+    assert "INCOMPLETE: wrong_count: expected 20 completions, got 18" in r.stderr
+    assert "INCOMPLETE: wrong_count: gateway recorded fewer than 20 routed requests" in r.stderr
