@@ -33,8 +33,8 @@ comparison.** No speedup is required.
 
 - [x] Worker registry (health, in-flight requests) and round-robin / least-request policies
 - [x] Reservations released exactly once on every request outcome (`Picker.release`)
-- [ ] Active health checks with a failure threshold; `/readyz`, `/debug/workers`
-- [ ] Multi-worker CLI (`--worker`, `--policy`); verify-skill features for routing and health
+- [x] Active health checks with a failure threshold; `/readyz`, `/debug/workers`
+- [x] Multi-worker CLI (`--worker`, `--policy`); verify-skill features for routing and health
 - [ ] Slurm jobs: two placed replicas, routing samplers, failure drills
 - [ ] `docs/reports/02-distributed.md`: predictions, one vs. two replicas, RR vs. LR, drills
 
@@ -89,7 +89,17 @@ make run-gateway
 curl -N localhost:8080/v1/completions -H 'Content-Type: application/json' \
   -d '{"model":"mock","prompt":"hi","max_tokens":20,"stream":true}'
 
+# two workers, health-checked and routed by least-request (one server per terminal):
+uv run python -m mockworker --listen 127.0.0.1:8000
+uv run python -m mockworker --listen 127.0.0.1:8001 --itl 50ms
+uv run python -m gateway --worker a=http://127.0.0.1:8000 --worker b=http://127.0.0.1:8001 --policy least-request
+curl -s localhost:8080/debug/workers   # per worker: health, requests in flight, finished requests by outcome
+curl -s -o /dev/null -w '%{http_code}\n' localhost:8080/readyz   # 200 while any worker is up, else 503
 ```
+
+`--upstream` (one worker, no health checks) and `--worker` (repeatable, with
+`--policy round-robin|least-request` and `--health-*` flags) can't be mixed.
+`/readyz` and `/debug/workers` exist only with `--worker`.
 
 ## Running on the cluster
 

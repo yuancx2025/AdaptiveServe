@@ -1,0 +1,173 @@
+"""The gateway in front of two mock workers over real sockets, with the
+registry, a routing policy and the health monitor wired as in production.
+
+Registry state lives on the gateway's server thread, so tests read it only
+through GET /debug/workers. Every test ends with drained(): each worker's
+in-flight count is back to 0, so no path leaks a reservation.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+
+import httpx
+import pytest
+
+from gateway.app import build_app
+from gateway.health import HealthMonitor
+from gateway.proxy import Config, Proxy, StaticPicker, Worker
+from gateway.registry import Registry
+from gateway.router import Router
+from mockworker import Config as MockConfig
+from mockworker import Server as MockServer
+from tests.conftest import running, wait_for
+from tests.e2e.test_e2e import stream
+
+
+class Switchable:
+    """A mock worker whose /health can be made to fail (503) while it keeps
+    serving: a worker that is alive but failing its checks."""
+
+    def __init__(self, mock: MockServer) -> None:
+        self.mock = mock
+        self.healthy = True  # set from the test thread; read on the server thread
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http" and scope["path"] == "/health" and not self.healthy:
+            await send({"type": "http.response.start", "status": 503, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+            return
+        await self.mock(scope, receive, send)
+
+
+def mock(ttft: float = 0.01, itl: float = 0.005) -> MockServer:
+    return MockServer(MockConfig(ttft=ttft, itl=itl))
+
+
+def gateway(serve, policy: str, upstreams: dict[str, str], interval: float = 0.05) -> str:
+    registry = Registry([Worker(i, httpx.URL(u)) for i, u in upstreams.items()], fail_threshold=2)
+    router = Router(registry, policy)
+    monitor = HealthMonitor(registry, interval=interval, timeout=0.5)
+    return serve(build_app(Proxy(Config(), router), router, monitor))
+
+
+def workers(gw: str) -> dict[str, dict]:
+    r = httpx.get(gw + "/debug/workers", trust_env=False)
+    assert r.status_code == 200
+    return {w["id"]: w for w in r.json()["workers"]}
+
+
+def drained(gw: str) -> dict[str, dict]:
+    """Waits until no worker has a request in flight; returns the snapshot."""
+    wait_for(lambda: all(w["in_flight"] == 0 for w in workers(gw).values()))
+    return workers(gw)
+
+
+def complete(gw: str, max_tokens: int = 2, headers: dict[str, str] | None = None) -> tuple[int, str | None]:
+    """A non-streaming completion. Returns the status and X-Worker-ID."""
+    body = {"model": "mock", "max_tokens": max_tokens}
+    r = httpx.post(gw + "/v1/completions", json=body, headers=headers or {}, trust_env=False, timeout=10)
+    return r.status_code, r.headers.get("x-worker-id")
+
+
+def test_ready_after_the_startup_probe(serve) -> None:
+    """With a 60 s interval, only the startup probe can have marked the workers up."""
+    gw = gateway(serve, "least-request", {"a": serve(mock(), lifespan="off"), "b": serve(mock(), lifespan="off")}, 60)
+    assert httpx.get(gw + "/readyz", trust_env=False).status_code == 200
+    assert {i: w["health"] for i, w in workers(gw).items()} == {"a": "up", "b": "up"}
+    assert httpx.get(gw + "/healthz", trust_env=False).status_code == 200
+
+
+def test_round_robin_alternates(serve) -> None:
+    gw = gateway(serve, "round-robin", {"a": serve(mock(), lifespan="off"), "b": serve(mock(), lifespan="off")})
+    assert [complete(gw) for _ in range(4)] == [(200, "a"), (200, "b"), (200, "a"), (200, "b")]
+    assert {i: w["outcomes"] for i, w in drained(gw).items()} == {"a": {"ok": 2}, "b": {"ok": 2}}
+
+
+def test_least_request_burst_splits_evenly(serve) -> None:
+    """Ten streams held open in prefill: each pick saw the reservations of
+    the picks before it, so the two workers carry five each."""
+    gw = gateway(serve, "least-request", {"a": serve(mock(), lifespan="off"), "b": serve(mock(), lifespan="off")})
+    with ThreadPoolExecutor(10) as pool:
+        runs = [pool.submit(stream, gw, 2, {"X-Mock-TTFT-Ms": "1000"}) for _ in range(10)]
+        wait_for(lambda: sum(w["in_flight"] for w in workers(gw).values()) == 10)
+        assert {i: w["in_flight"] for i, w in workers(gw).items()} == {"a": 5, "b": 5}
+        for r in runs:
+            events, status, err = r.result()
+            assert err is None and status == 200 and events[-1].data == "[DONE]"
+    assert {i: w["outcomes"] for i, w in drained(gw).items()} == {"a": {"ok": 5}, "b": {"ok": 5}}
+
+
+def test_least_request_favors_the_faster_worker(serve) -> None:
+    """A worker that finishes requests sooner has fewer in flight, so it gets
+    more of them. (Round robin would split them evenly.)"""
+    fast, slow = serve(mock(itl=0.005), lifespan="off"), serve(mock(itl=0.05), lifespan="off")
+    gw = gateway(serve, "least-request", {"fast": fast, "slow": slow})
+
+    def client(_: int) -> list[str | None]:
+        return [complete(gw, max_tokens=10)[1] for _ in range(5)]
+
+    with ThreadPoolExecutor(8) as pool:
+        served = Counter(w for ids in pool.map(client, range(8)) for w in ids)
+    assert served["fast"] + served["slow"] == 40
+    assert served["fast"] >= 2 * served["slow"], served
+    drained(gw)
+
+
+def test_unhealthy_worker_gets_no_traffic_then_recovers(serve) -> None:
+    b = Switchable(mock())
+    gw = gateway(serve, "round-robin", {"a": serve(mock(), lifespan="off"), "b": serve(b, lifespan="off")})
+    b.healthy = False
+    wait_for(lambda: workers(gw)["b"]["health"] == "down")
+    assert {complete(gw)[1] for _ in range(6)} == {"a"}
+    b.healthy = True
+    wait_for(lambda: workers(gw)["b"]["health"] == "up")
+    assert {complete(gw)[1] for _ in range(4)} == {"a", "b"}
+    after = drained(gw)
+    assert after["b"]["transitions"] == 3, "unknown->up, up->down, down->up"
+    assert after["a"]["transitions"] == 1
+
+
+def test_all_workers_down_is_503(serve) -> None:
+    a, b = Switchable(mock()), Switchable(mock())
+    gw = gateway(serve, "least-request", {"a": serve(a, lifespan="off"), "b": serve(b, lifespan="off")})
+    a.healthy = b.healthy = False
+    wait_for(lambda: all(w["health"] == "down" for w in workers(gw).values()))
+    assert complete(gw) == (503, None)
+    assert httpx.get(gw + "/readyz", trust_env=False).status_code == 503
+    assert all(w["outcomes"] == {} for w in drained(gw).values()), "a 503 must not reserve a worker"
+
+
+def test_client_disconnect_cancels_and_releases(serve) -> None:
+    m = mock(itl=0.02)
+    gw = gateway(serve, "least-request", {"a": serve(m, lifespan="off")})
+    events, _, _ = stream(gw, 1000, stop_after=3)
+    assert len(events) == 3
+    wait_for(lambda: m.stats().cancelled == 1)
+    assert drained(gw)["a"]["outcomes"] == {"client_cancelled": 1}
+
+
+def test_crash_mid_stream_truncates_and_releases(serve) -> None:
+    gw = gateway(serve, "least-request", {"a": serve(mock(), lifespan="off")})
+    events, status, err = stream(gw, 10, {"X-Mock-Fail-After": "3"})
+    assert status == 200 and len(events) == 3 and err is not None
+    assert all(e.data != "[DONE]" for e in events)
+    assert drained(gw)["a"]["outcomes"] == {"upstream_error": 1}
+
+
+def test_worker_gone_between_probes_is_502_and_releases(serve) -> None:
+    """The worker passed its startup probe, then died before the next one
+    (60 s away): the request fails before any byte was sent, with 502."""
+    with running(mock(), lifespan="off") as url:
+        gw = gateway(serve, "least-request", {"a": url}, interval=60)
+        assert workers(gw)["a"]["health"] == "up"
+    assert complete(gw)[0] == 502
+    assert drained(gw)["a"]["outcomes"] == {"upstream_error": 1}
+
+
+@pytest.mark.parametrize("path", ["/readyz", "/debug/workers"])
+def test_static_gateway_has_no_worker_endpoints(serve, path: str) -> None:
+    proxy = Proxy(Config(), StaticPicker(Worker("w0", httpx.URL(serve(mock(), lifespan="off")))))
+    gw = serve(build_app(proxy))
+    assert httpx.get(gw + path, trust_env=False).status_code == 404
