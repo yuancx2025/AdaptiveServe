@@ -34,7 +34,12 @@ H1_RANGE_RATIO=${H1_RANGE_RATIO:-0.9}
 # Check the flag name with `vllm serve --help` for the pinned vLLM version.
 VLLM_ARGS="$VLLM_ARGS --no-enable-prefix-caching"
 
-if [[ $(vllm bench serve --help 2>&1) != *--random-range-ratio* ]]; then
+# Short help lists argument groups in vLLM 0.34; the flag is in full help.
+if ! bench_help=$(vllm bench serve --help=all 2>&1); then
+  printf '%s\n' "$bench_help" >&2
+  exit 1
+fi
+if [[ $bench_help != *--random-range-ratio* ]]; then
   echo "this vLLM's bench serve has no --random-range-ratio: change the H1 flag" >&2
   exit 1
 fi
