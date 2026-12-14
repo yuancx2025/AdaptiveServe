@@ -1,6 +1,6 @@
 # Worker health and readiness
 
-A gateway started with `--worker` flags probes each worker's `/health` on an interval. A worker that fails a set number of probes in a row (2 by default) gets no new requests until it passes one again; requests it was already serving are not touched. `GET /readyz` answers `200` while at least one worker is up and `503` when none is. `GET /healthz` stays `200` whenever the gateway process itself is running. With no worker up, `/v1/*` requests get `503`. Every health change is logged as `worker health changed`.
+A gateway started with `--worker` flags probes each worker's `/health` concurrently, pausing for the configured interval after each round. A worker that fails a set number of probes in a row (2 by default) gets no new requests until it passes one again; requests it was already serving are not touched. `GET /readyz` answers `200` while at least one worker is up and `503` when none is. `GET /healthz` stays `200` whenever the gateway process itself is running. With no worker up, `/v1/*` requests get `503`. Every health change is logged as `worker health changed`.
 
 ## Sub-features
 
@@ -9,6 +9,8 @@ A gateway started with `--worker` flags probes each worker's `/health` on an int
 - `recovery` sends requests to that worker again after one good probe.
 - `all-down` returns `503` on `/readyz` and on `/v1/*` when no worker is up, while `/healthz` stays `200`.
 - `health-logged` writes one `worker health changed` line per change, with the worker, `from`, `to` and the probe's failure reason.
+
+- `last_probe_at` and `last_transition_at` in `/debug/workers` are Unix timestamps in seconds. A probe always updates the first. The second changes when health changes. A worker starts with both fields set to `null`.
 
 ## How to get to it (user POV)
 

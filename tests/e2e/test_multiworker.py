@@ -139,13 +139,28 @@ def test_all_workers_down_is_503(serve) -> None:
     assert all(w["outcomes"] == {} for w in drained(gw).values()), "a 503 must not reserve a worker"
 
 
-def test_client_disconnect_cancels_and_releases(serve) -> None:
-    m = mock(itl=0.02)
-    gw = gateway(serve, "least-request", {"a": serve(m, lifespan="off")})
-    events, _, _ = stream(gw, 1000, stop_after=3)
-    assert len(events) == 3
-    wait_for(lambda: m.stats().cancelled == 1)
-    assert drained(gw)["a"]["outcomes"] == {"client_cancelled": 1}
+def test_client_disconnect_cancels_and_releases_while_another_stream_completes(serve) -> None:
+    a, b = mock(itl=0.03), mock(itl=0.08)
+    gw = gateway(serve, "least-request", {"a": serve(a, lifespan="off"), "b": serve(b, lifespan="off")})
+    with httpx.Client(trust_env=False, timeout=10) as client:
+        with client.stream("POST", gw + "/v1/completions", json={"max_tokens": 1000, "stream": True}) as dropped:
+            assert dropped.headers["x-worker-id"] == "a"
+            dropped_lines = dropped.iter_lines()
+            assert next(dropped_lines).startswith("data: {")
+            assert complete(gw) == (200, "b")  # advances the tie-break back to a
+            wait_for(lambda: workers(gw)["b"]["in_flight"] == 0)
+            # Worker a remains busy when the next stream starts.
+            with httpx.Client(trust_env=False, timeout=10) as other:
+                with other.stream("POST", gw + "/v1/completions", json={"max_tokens": 15, "stream": True}) as kept:
+                    assert kept.headers["x-worker-id"] == "b"
+                    assert {wid: w["in_flight"] for wid, w in workers(gw).items()} == {"a": 1, "b": 1}
+                    dropped.close()
+                    wait_for(lambda: a.stats().cancelled == 1 and workers(gw)["a"]["in_flight"] == 0)
+                    assert [line for line in kept.iter_lines() if line.startswith("data: ")][-1] == "data: [DONE]"
+    after = drained(gw)
+    assert after["a"]["outcomes"] == {"client_cancelled": 1}
+    assert after["b"]["outcomes"] == {"ok": 2}
+    assert b.stats().cancelled == 0
 
 
 def test_crash_mid_stream_truncates_and_releases(serve) -> None:

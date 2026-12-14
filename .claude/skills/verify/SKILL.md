@@ -50,7 +50,7 @@ Upstream-side truth comes from `.claude/skills/verify/scripts/verify.sh metrics 
 
 To make a worker disappear and come back, run `verify.sh stop-mock "$RUN_DIR" a|b` and `verify.sh start-mock "$RUN_DIR" a|b`. Start reuses the same port and updates `state.env`; source it again afterwards.
 
-Gateway truth is the `request finished` JSON line in `"$RUN_DIR/gateway.log"` (`gateway-fleet.log` for `$GW_FLEET`): `request_id`, `status`, `outcome`, `truncated`, `bytes`, `duration_ms`, `ttfb_ms`, `worker`. Outcomes: `ok`, `upstream_4xx`, `upstream_5xx`, `bad_request`, `no_worker`, `client_cancelled`, `upstream_error`, `upstream_idle_timeout`, `request_timeout`, `client_write_error`. `gateway-fleet.log` also has `worker health changed` lines, and `curl -sS "$GW_FLEET/debug/workers"` shows each worker's health, in-flight count and finished requests by outcome.
+Gateway truth is the `request finished` JSON line in `"$RUN_DIR/gateway.log"` (`gateway-fleet.log` for `$GW_FLEET`): `request_id`, `status`, `outcome`, `truncated`, `bytes`, `duration_ms`, `ttfb_ms`, `policy`, `worker`. Outcomes: `ok`, `upstream_4xx`, `upstream_5xx`, `bad_request`, `no_worker`, `client_cancelled`, `upstream_error`, `upstream_idle_timeout`, `request_timeout`, `client_write_error`. `gateway-fleet.log` also has `worker health changed` lines, and `curl -sS "$GW_FLEET/debug/workers"` shows each worker's health, in-flight count and finished requests by outcome.
 
 ## Evidence
 

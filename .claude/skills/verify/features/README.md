@@ -28,6 +28,7 @@ Each feature file has an H1 and one paragraph on the user-visible behavior, then
 
 ## Features
 
+- [Worker configuration](./worker-configuration.md): the CLI validates worker IDs and HTTP(S) base URLs before listening.
 - [Streaming completions](./streaming.md): text and chat streams arrive token by token and end with `[DONE]`; non-streaming requests return one JSON body.
 - [Client cancellation](./client-cancel.md): a client that disconnects stops the worker's generation.
 - [Timeouts](./timeouts.md): a silent worker is cut off by the idle timer, a slow-but-alive one is not, and the request cap bounds total time.

@@ -1,6 +1,6 @@
 # Routing across workers
 
-A gateway started with several `--worker` flags spreads requests over them. Each response's `X-Worker-ID` names the worker that served it. With `--policy least-request`, a new request goes to the worker with the fewest requests in flight, and idle workers take turns. `GET /debug/workers` shows the policy and, per worker, its health, requests in flight and finished requests by outcome. The in-flight count returns to 0 once requests end, whichever way they end.
+A gateway started with several `--worker` flags spreads requests over them. Each response's `X-Worker-ID` names the worker that served it. With `--policy least-request`, a new request goes to the worker with the fewest requests in flight, and idle workers take turns. `GET /debug/workers` shows the policy and, per worker, its health, requests in flight and finished requests by outcome. The gateway request log includes the configured `policy`, including for requests that finish without a worker. The in-flight count returns to 0 once requests end, whichever way they end.
 
 ## Sub-features
 
@@ -21,7 +21,7 @@ Preconditions:
 - Baseline stack healthy per the index. `$GW_FLEET` routes to `mock-a` (`$MOCK`, TTFT 50ms, ITL 10ms) and `mock-b` (`$MOCK_B`, TTFT 100ms, ITL 30ms) with least-request.
 - Both workers up: `curl -sS "$GW_FLEET/debug/workers"` shows `"health": "up"` twice.
 
-- **Idle workers take turns.** Run `for i in 1 2 3 4; do curl -sS -D - -o /dev/null "$GW_FLEET/v1/completions" -H 'Content-Type: application/json' -H "X-Request-ID: verify-routing-$i" -d '{"prompt":"x","max_tokens":2}' | grep -i '^x-worker-id'; done`. The four headers alternate between `mock-a` and `mock-b`. `"$RUN_DIR/gateway-fleet.log"` has four `request finished` lines with `"outcome": "ok"` and the same `worker` values.
+- **Idle workers take turns.** Run `for i in 1 2 3 4; do curl -sS -D - -o /dev/null "$GW_FLEET/v1/completions" -H 'Content-Type: application/json' -H "X-Request-ID: verify-routing-$i" -d '{"prompt":"x","max_tokens":2}' | grep -i '^x-worker-id'; done`. The four headers alternate between `mock-a` and `mock-b`. `"$RUN_DIR/gateway-fleet.log"` has four `request finished` lines with `"outcome": "ok"` and the same `worker` values and `"policy": "least-request"`.
 - **Burst balance.** Start ten streams held in prefill: `for i in $(seq 1 10); do curl -sSN "$GW_FLEET/v1/completions" -H 'Content-Type: application/json' -H "X-Request-ID: verify-routing-burst-$i" -H 'X-Mock-TTFT-Ms: 800' -d '{"prompt":"x","max_tokens":2,"stream":true}' >/dev/null & done; sleep 0.3; curl -sS "$GW_FLEET/debug/workers"; wait`. While they are open, `in_flight` is `5` for each worker. After `wait`, run `curl -sS "$GW_FLEET/debug/workers"` again: `in_flight` is `0` for both.
 - **Faster worker gets more.** Run `seq 1 40 | xargs -P 8 -I{} curl -sS -D - -o /dev/null "$GW_FLEET/v1/completions" -H 'Content-Type: application/json' -H 'X-Request-ID: verify-routing-load-{}' -d '{"prompt":"x","max_tokens":20}' | grep -i '^x-worker-id' | sort | uniq -c`. All 40 succeed, and `mock-a` (the faster one) has clearly more than `mock-b`.
 - **Debug snapshot.** After the drives, `curl -sS "$GW_FLEET/debug/workers"` shows `"policy": "least-request"`, `in_flight` `0` for each worker, and `outcomes.ok` totals that match the requests sent above.

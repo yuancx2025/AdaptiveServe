@@ -5,6 +5,7 @@ import logging
 import httpx
 import pytest
 
+import gateway.registry as registry_module
 from gateway.proxy import Outcome, Worker
 from gateway.registry import Health, Registry
 
@@ -118,9 +119,12 @@ def test_health_change_keeps_in_flight() -> None:
     assert a.in_flight == 0
 
 
-def test_snapshot() -> None:
+def test_snapshot(monkeypatch) -> None:
+    probe_times = iter((11.0, 12.0))
+    monkeypatch.setattr(registry_module, "time", lambda: next(probe_times))
     reg = Registry(workers("a", "b"))
     reg.record_probe("a", True, "up")
+    reg.record_probe("a", True, "still up")
     reg.reserve(reg.states[0])
     assert reg.snapshot() == [
         {
@@ -130,6 +134,8 @@ def test_snapshot() -> None:
             "in_flight": 1,
             "consecutive_failures": 0,
             "transitions": 1,
+            "last_probe_at": 12.0,
+            "last_transition_at": 11.0,
             "outcomes": {},
         },
         {
@@ -139,6 +145,8 @@ def test_snapshot() -> None:
             "in_flight": 0,
             "consecutive_failures": 0,
             "transitions": 0,
+            "last_probe_at": None,
+            "last_transition_at": None,
             "outcomes": {},
         },
     ]

@@ -180,7 +180,10 @@ class Proxy:
         picker: Picker,
         hooks: Hooks | None = None,
         log: logging.Logger | None = None,
+        *,
+        policy: str | None = None,
     ) -> None:
+        self.policy = policy
         self.cfg = cfg
         self.picker = picker
         self.hooks = hooks or Hooks()
@@ -422,6 +425,8 @@ class Proxy:
             "bytes": rs.bytes,
             "duration_ms": _ms(rs.start, now),
         }
+        if self.policy is not None:
+            fields["policy"] = self.policy
         if rs.worker is not None:
             fields["worker"] = rs.worker.id
         if rs.first_byte_at is not None:

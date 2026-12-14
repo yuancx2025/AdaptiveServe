@@ -15,6 +15,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from time import time
 from typing import Any
 
 from gateway.proxy import Outcome, Worker
@@ -34,6 +35,8 @@ class WorkerState:
     # number the GPU is running: vLLM may be queueing some of them.
     in_flight: int = 0
     consecutive_failures: int = 0
+    last_probe_at: float | None = None  # Unix seconds, like the route samples
+    last_transition_at: float | None = None
     # Health changes so far. A change during a benchmark run invalidates it.
     transitions: int = 0
     # Finished requests by Outcome.
@@ -84,6 +87,7 @@ class Registry:
         says little. An unknown or down worker needs one success to be up."""
         ws = self._by_id[worker_id]
         before = ws.health
+        ws.last_probe_at = time()
         if ok:
             ws.consecutive_failures = 0
             ws.health = Health.UP
@@ -98,6 +102,7 @@ class Registry:
         }
         if ws.health is not before:
             ws.transitions += 1
+            ws.last_transition_at = ws.last_probe_at
             fields.update({"from": str(before), "to": str(ws.health)})
             level = logging.WARNING if ws.health is Health.DOWN else logging.INFO
             self.log.log(level, "worker health changed", extra={"fields": fields})
@@ -113,6 +118,8 @@ class Registry:
                 "in_flight": s.in_flight,
                 "consecutive_failures": s.consecutive_failures,
                 "transitions": s.transitions,
+                "last_probe_at": s.last_probe_at,
+                "last_transition_at": s.last_transition_at,
                 "outcomes": dict(s.outcomes),
             }
             for s in self.states
