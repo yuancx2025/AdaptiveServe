@@ -1,0 +1,119 @@
+"""What the gateway knows about each worker: its health, as seen by the health
+monitor, and the requests the gateway has sent it and not yet finished.
+
+The registry is the only place this state changes. Everything runs on the
+gateway's one event loop and nothing here awaits, so a check followed by a
+change (the router selecting a worker, then reserving it) cannot interleave
+with another request. That is why there is no lock
+(docs/decisions/0005-routing-state.md).
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any
+
+from gateway.proxy import Outcome, Worker
+
+
+class Health(StrEnum):
+    UNKNOWN = "unknown"  # not probed yet; not eligible
+    UP = "up"
+    DOWN = "down"
+
+
+@dataclass(eq=False)  # compared by identity: two states are never "equal"
+class WorkerState:
+    worker: Worker
+    health: Health = Health.UNKNOWN
+    # Requests the gateway sent to this worker and has not finished. Not the
+    # number the GPU is running: vLLM may be queueing some of them.
+    in_flight: int = 0
+    consecutive_failures: int = 0
+    # Health changes so far. A change during a benchmark run invalidates it.
+    transitions: int = 0
+    # Finished requests by Outcome.
+    outcomes: Counter[str] = field(default_factory=Counter)
+
+
+class Registry:
+    def __init__(self, workers: Sequence[Worker], fail_threshold: int = 2, log: logging.Logger | None = None) -> None:
+        if not workers:
+            raise ValueError("at least one worker is required")
+        if fail_threshold < 1:
+            raise ValueError(f"fail threshold must be at least 1, got {fail_threshold}")
+        for what, keys in (
+            ("worker ID", [w.id for w in workers]),
+            ("worker URL", [str(w.url).rstrip("/") for w in workers]),
+        ):
+            dups = sorted({k for k in keys if keys.count(k) > 1})
+            if dups:
+                raise ValueError(f"duplicate {what}: {', '.join(dups)}")
+        self.states = tuple(WorkerState(w) for w in workers)  # in configured order
+        self.fail_threshold = fail_threshold
+        self.log = log or logging.getLogger("gateway.registry")
+        self._by_id = {s.worker.id: s for s in self.states}
+
+    def reserve(self, ws: WorkerState) -> None:
+        ws.in_flight += 1
+
+    def release(self, worker_id: str, outcome: Outcome | None) -> None:
+        """Ends one reservation. Never raises: it runs in the proxy's finally
+        block, where an exception would replace the request's own error and
+        lose its log line. A release that matches no reservation is a bug,
+        so it is logged and the count stays at zero."""
+        ws = self._by_id.get(worker_id)
+        if ws is None:
+            self.log.error("release for an unknown worker", extra={"fields": {"worker": worker_id}})
+            return
+        # Counted on every release, so a double release shows up in the totals.
+        ws.outcomes[str(outcome) if outcome is not None else "unset"] += 1
+        if ws.in_flight == 0:
+            self.log.error("release without a reservation", extra={"fields": {"worker": worker_id}})
+            return
+        ws.in_flight -= 1
+
+    def record_probe(self, worker_id: str, ok: bool, reason: str) -> None:
+        """Applies one health probe result. An up worker goes down only after
+        fail_threshold failures in a row: vLLM answers /health on the same
+        event loop that streams every response, so one slow probe under load
+        says little. An unknown or down worker needs one success to be up."""
+        ws = self._by_id[worker_id]
+        before = ws.health
+        if ok:
+            ws.consecutive_failures = 0
+            ws.health = Health.UP
+        else:
+            ws.consecutive_failures += 1
+            if before is not Health.UP or ws.consecutive_failures >= self.fail_threshold:
+                ws.health = Health.DOWN
+        fields: dict[str, Any] = {
+            "worker": worker_id,
+            "reason": reason,
+            "consecutive_failures": ws.consecutive_failures,
+        }
+        if ws.health is not before:
+            ws.transitions += 1
+            fields.update({"from": str(before), "to": str(ws.health)})
+            level = logging.WARNING if ws.health is Health.DOWN else logging.INFO
+            self.log.log(level, "worker health changed", extra={"fields": fields})
+        elif not ok and ws.health is Health.UP:
+            self.log.warning("worker probe failed", extra={"fields": fields})
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": s.worker.id,
+                "url": str(s.worker.url),
+                "health": str(s.health),
+                "in_flight": s.in_flight,
+                "consecutive_failures": s.consecutive_failures,
+                "transitions": s.transitions,
+                "outcomes": dict(s.outcomes),
+            }
+            for s in self.states
+        ]

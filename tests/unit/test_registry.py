@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+import logging
+
+import httpx
+import pytest
+
+from gateway.proxy import Outcome, Worker
+from gateway.registry import Health, Registry
+
+
+def workers(*ids: str) -> list[Worker]:
+    return [Worker(i, httpx.URL(f"http://127.0.0.1:{8000 + n}")) for n, i in enumerate(ids)]
+
+
+@pytest.mark.parametrize(
+    ("ws", "kw", "match"),
+    [
+        ([], {}, "at least one worker"),
+        (workers("a", "a"), {}, "duplicate worker ID: a"),
+        (
+            [Worker("a", httpx.URL("http://127.0.0.1:8000")), Worker("b", httpx.URL("http://127.0.0.1:8000/"))],
+            {},
+            "duplicate worker URL",
+        ),
+        (workers("a"), {"fail_threshold": 0}, "fail threshold"),
+    ],
+)
+def test_rejects_bad_config(ws: list[Worker], kw: dict, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        Registry(ws, **kw)
+
+
+def test_starts_unknown_and_empty() -> None:
+    reg = Registry(workers("a", "b"))
+    assert [(s.worker.id, s.health, s.in_flight) for s in reg.states] == [
+        ("a", Health.UNKNOWN, 0),
+        ("b", Health.UNKNOWN, 0),
+    ]
+
+
+def test_reserve_and_release_count_outcomes() -> None:
+    reg = Registry(workers("a"))
+    a = reg.states[0]
+    reg.reserve(a)
+    reg.reserve(a)
+    assert a.in_flight == 2
+    reg.release("a", Outcome.OK)
+    reg.release("a", Outcome.CLIENT_CANCELLED)
+    assert a.in_flight == 0
+    assert a.outcomes == {"ok": 1, "client_cancelled": 1}
+
+
+@pytest.mark.parametrize(("worker_id", "msg"), [("a", "without a reservation"), ("nope", "unknown worker")])
+def test_bad_release_is_logged_and_clamped(caplog, worker_id: str, msg: str) -> None:
+    reg = Registry(workers("a"))
+    with caplog.at_level(logging.ERROR, logger="gateway.registry"):
+        reg.release(worker_id, Outcome.OK)  # must not raise
+    assert reg.states[0].in_flight == 0
+    assert len(caplog.records) == 1 and msg in caplog.records[0].getMessage()
+
+
+# (start, probe results, threshold) -> (end health, transitions)
+HEALTH_CASES = [
+    (Health.UNKNOWN, [True], 2, Health.UP, 1),
+    (Health.UNKNOWN, [False], 2, Health.DOWN, 1),
+    (Health.UP, [True, True], 2, Health.UP, 0),
+    (Health.UP, [False], 2, Health.UP, 0),
+    (Health.UP, [False, False], 2, Health.DOWN, 1),
+    (Health.UP, [False, True, False], 2, Health.UP, 0),  # a success resets the count
+    (Health.UP, [False, False], 3, Health.UP, 0),
+    (Health.UP, [False, False, False], 3, Health.DOWN, 1),
+    (Health.DOWN, [False], 2, Health.DOWN, 0),
+    (Health.DOWN, [True], 2, Health.UP, 1),
+]
+
+
+@pytest.mark.parametrize(("start", "probes", "threshold", "end", "transitions"), HEALTH_CASES)
+def test_health_state_machine(start: Health, probes: list[bool], threshold: int, end: Health, transitions: int) -> None:
+    reg = Registry(workers("a"), fail_threshold=threshold)
+    a = reg.states[0]
+    if start is not Health.UNKNOWN:
+        reg.record_probe("a", start is Health.UP, "setup")
+        a.transitions = 0
+    for ok in probes:
+        reg.record_probe("a", ok, "test")
+    assert (a.health, a.transitions) == (end, transitions)
+
+
+def test_health_changes_are_logged(caplog) -> None:
+    reg = Registry(workers("a"), fail_threshold=2)
+    with caplog.at_level(logging.INFO, logger="gateway.registry"):
+        reg.record_probe("a", True, "200")
+        reg.record_probe("a", False, "timeout")
+        reg.record_probe("a", False, "connection refused")
+    lines = [(r.getMessage(), r.fields) for r in caplog.records]
+    assert lines == [
+        (
+            "worker health changed",
+            {"worker": "a", "reason": "200", "consecutive_failures": 0, "from": "unknown", "to": "up"},
+        ),
+        ("worker probe failed", {"worker": "a", "reason": "timeout", "consecutive_failures": 1}),
+        (
+            "worker health changed",
+            {"worker": "a", "reason": "connection refused", "consecutive_failures": 2, "from": "up", "to": "down"},
+        ),
+    ]
+
+
+def test_health_change_keeps_in_flight() -> None:
+    reg = Registry(workers("a"), fail_threshold=1)
+    a = reg.states[0]
+    reg.record_probe("a", True, "up")
+    reg.reserve(a)
+    reg.record_probe("a", False, "down")
+    assert (a.health, a.in_flight) == (Health.DOWN, 1)
+    reg.release("a", Outcome.OK)  # the request that was already running still ends normally
+    assert a.in_flight == 0
+
+
+def test_snapshot() -> None:
+    reg = Registry(workers("a", "b"))
+    reg.record_probe("a", True, "up")
+    reg.reserve(reg.states[0])
+    assert reg.snapshot() == [
+        {
+            "id": "a",
+            "url": "http://127.0.0.1:8000",
+            "health": "up",
+            "in_flight": 1,
+            "consecutive_failures": 0,
+            "transitions": 1,
+            "outcomes": {},
+        },
+        {
+            "id": "b",
+            "url": "http://127.0.0.1:8001",
+            "health": "unknown",
+            "in_flight": 0,
+            "consecutive_failures": 0,
+            "transitions": 0,
+            "outcomes": {},
+        },
+    ]
