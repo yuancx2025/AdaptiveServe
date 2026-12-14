@@ -20,8 +20,23 @@ explanation of the decode bandwidth bound.**
 - [x] Minimal streaming proxy: per-chunk flush, cancellation, deadlines (first in Go, tag `go-gateway-v0.1`)
 - [x] Gateway moved to Python: asyncio + uvicorn + httpx, all tests ported ([0004](docs/decisions/0004-python-gateway.md))
 - [x] Slurm scripts for the baseline and for measuring gateway overhead
-- [ ] Run `deploy/slurm/week1-baseline.sbatch`: TTFT vs. prompt length, memory, concurrency sweep
-- [ ] `docs/reports/01-baseline.md` with the bandwidth explanation (`learning/01_inference/kv_cache_math.py`)
+- [x] Run `deploy/slurm/week1-baseline.sbatch`: TTFT vs. prompt length, memory, concurrency sweep (Dec 13)
+- [x] [`docs/reports/01-baseline.md`](docs/reports/01-baseline.md) with the bandwidth explanation (`learning/01_inference/kv_cache_math.py`)
+- [ ] Sanitized Week 1 results in `experiments/raw/`
+
+## Week 2 milestone (Dec 7 – Dec 13, 2026, finishing Dec 14+)
+
+Gate: **two real TP=1 vLLM replicas on separate GPUs behind the gateway, routed
+by round robin and least-request, with routing state checked against the
+engines, failure drills on real vLLM, and a reproducible one-vs-two-replica
+comparison.** No speedup is required.
+
+- [x] Worker registry (health, in-flight requests) and round-robin / least-request policies
+- [x] Reservations released exactly once on every request outcome (`Picker.release`)
+- [x] Active health checks with a failure threshold; `/readyz`, `/debug/workers`
+- [x] Multi-worker CLI (`--worker`, `--policy`); verify-skill features for routing and health
+- [ ] Slurm jobs: two placed replicas, routing samplers, failure drills (scripts ready; bring-up not yet run)
+- [ ] [`docs/reports/02-distributed.md`](docs/reports/02-distributed.md): predictions (written), one vs. two replicas, RR vs. LR, drills
 
 ## Architecture boundary
 
@@ -47,16 +62,17 @@ internal cache hashes. It only sees requests, response bytes, timings and
 
 ## Environment status
 
-| Item | Status (as of Dec 1, 2026) |
+| Item | Status (as of Dec 14, 2026) |
 |---|---|
 | GPU allocation, single GPU | ✅ RTX PRO 6000 Blackwell Max-Q, ~95 GiB visible, CC 12.0, driver 595.84 (CUDA 13.2) |
-| Two GPUs, same node | ✅ PCIe (PHB) with peer access; NCCL all_reduce passes with socket transport |
+| Two GPUs, same node | ✅ Dec 1: PCIe (PHB) with peer access; NCCL all_reduce passes with socket transport. A fresh two-GPU allocation for Week 2 is not yet confirmed |
 | vLLM environment | ✅ Python 3.12.16, vLLM 0.34.0, PyTorch 2.14.0+cu130 |
 | HTTP streaming, Qwen3-8B | ✅ 3 sequential streams; not yet a controlled baseline |
 | KV handoff between two workers (NIXL) | ✅ one transfer on an A6000 pair (functional check only) |
 | Known workarounds | Triton attention + native sampler (FlashInfer JIT fails); NCCL socket transport |
-| Controlled single-GPU baseline | ⏳ script ready: `deploy/slurm/week1-baseline.sbatch` |
-| Gateway on cluster | ⏳ script ready: `deploy/slurm/gateway-overhead.sbatch` |
+| Controlled single-GPU baseline | ✅ Dec 13: [Report 01](docs/reports/01-baseline.md) (one run per point, prefix cache on) |
+| Gateway on cluster | ⏳ script ready, not yet run: `deploy/slurm/gateway-overhead.sbatch` |
+| Two replicas on cluster | ⏳ scripts ready, not yet run: `week2-replicas.sbatch` (start with `BRINGUP_ONLY=1`), `week2-drills.sbatch` |
 | Local dev (Mac) | Python ≥ 3.11 and [uv](https://docs.astral.sh/uv/); `uv sync` (no Go needed) |
 
 Details and failed attempts: [`docs/notes/environment.md`](docs/notes/environment.md).
@@ -73,7 +89,18 @@ make run-mock
 make run-gateway
 curl -N localhost:8080/v1/completions -H 'Content-Type: application/json' \
   -d '{"model":"mock","prompt":"hi","max_tokens":20,"stream":true}'
+
+# two workers, health-checked and routed by least-request (one server per terminal):
+uv run python -m mockworker --listen 127.0.0.1:8000
+uv run python -m mockworker --listen 127.0.0.1:8001 --itl 50ms
+uv run python -m gateway --worker a=http://127.0.0.1:8000 --worker b=http://127.0.0.1:8001 --policy least-request
+curl -s localhost:8080/debug/workers   # per worker: health, requests in flight, finished requests by outcome
+curl -s -o /dev/null -w '%{http_code}\n' localhost:8080/readyz   # 200 while any worker is up, else 503
 ```
+
+`--upstream` (one worker, no health checks) and `--worker` (repeatable, with
+`--policy round-robin|least-request` and `--health-*` flags) can't be mixed.
+`/readyz` and `/debug/workers` exist only with `--worker`.
 
 ## Running on the cluster
 
@@ -94,11 +121,12 @@ process on one event loop, so that is where its limit shows first.
 | Path | What |
 |---|---|
 | `gateway/` | `python -m gateway`; `proxy.py`: streaming ASGI copy loop, timeouts, hooks |
-| `gateway/router`, `registry`, `kvindex`, `admission`, `metrics` | Weeks 2–6 |
+| `gateway/registry.py`, `router.py`, `health.py` | Week 2: worker health and in-flight state, RR / least-request, health probes |
+| `gateway/kvindex`, `admission`, `metrics` | Weeks 3–6 |
 | `mockworker/` | `python -m mockworker`: CPU fake vLLM (TTFT/ITL knobs, crash injection) |
 | `tests/unit`, `tests/e2e` | per-module tests; gateway + mockworker over real sockets |
 | `learning/` | theory scripts and notes, one folder per topic |
-| `benchmarks/` | run manifests, sanitizer, result summaries |
+| `benchmarks/` | run manifests, sanitizer, result summaries, route sampler |
 | `deploy/slurm/` | sbatch scripts; site values in gitignored `site.env` |
 | `experiments/raw/` | sanitized raw results (committed); `runs/` stays local |
 | `docs/decisions/` | short decision records |

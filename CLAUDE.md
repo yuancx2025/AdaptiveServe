@@ -15,9 +15,12 @@ The gateway moved from Go to Python on Dec 6, 2026
 (docs/decisions/0004-python-gateway.md). The Go version is the tag
 `go-gateway-v0.1`.
 
-Current week: **Week 1** (gate: mock stream end to end + one real single-GPU
-baseline + decode-bandwidth explanation). Weeks 2–8 are in the README roadmap.
-Don't build later-week features unless asked.
+Current week: **Week 2** (gate: two real TP=1 vLLM replicas on separate GPUs
+behind the gateway, routed by round robin and least-request, with routing
+state checked against what the engines report, failure drills on real vLLM,
+and a reproducible one-vs-two-replica comparison). The Week 2 checklist is in
+the README. Weeks 3–8 are in the README roadmap. Don't build later-week
+features unless asked.
 
 ## Commands
 
@@ -44,8 +47,8 @@ Don't build later-week features unless asked.
 
 - One uv project at the root, run from the repo root (`package = false`):
   `python -m gateway`, `python -m mockworker`.
-- Gateway modules sit under `gateway/` (proxy, then router, registry, kvindex,
-  admission, metrics), matching the paths in the weekly plan.
+- Gateway modules sit under `gateway/` (proxy, then router, registry, health,
+  kvindex, admission, metrics), matching the paths in the weekly plan.
 - Tests: `tests/unit/` per module, `tests/e2e/` only for multi-component tests.
   Tests use real sockets (`serve` fixture in tests/conftest.py), not ASGITransport.
   One exception: request-lifecycle tests (`tests/unit/test_proxy.py`) call the
@@ -80,9 +83,14 @@ Don't build later-week features unless asked.
   gateway with uvicorn `workers > 1`.
 - Never log request or response bodies (prompts may be private). Log
   request IDs, timings, sizes and outcomes.
-- Routing state (Weeks 2+): reserve in-flight slots at selection with no
-  `await` between check and reserve (that is what makes it atomic). Release on
-  success, failure *and* cancellation, in `finally`.
+- **Routing state** (`gateway/registry.py`, `gateway/router.py`, ADR 0005).
+  `Picker.pick()` selects and reserves, with the reservation as its last step
+  and no `await` anywhere in it (that is what makes it atomic). The proxy
+  releases through `Picker.release()` exactly when `rs.worker` is set, first
+  thing in `_finish`; nothing else releases. `Registry.release` never raises:
+  an unknown worker or an underflow is logged and clamped. Health changes
+  never reset in-flight counts. Registry state is only touched on the event
+  loop, never from threads (tests read it through `/debug/workers`).
 
 ## Data and privacy rules
 

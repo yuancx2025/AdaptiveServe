@@ -13,6 +13,8 @@ import pytest
 
 from gateway.app import build_app
 from gateway.proxy import Config, Hooks, Outcome, Proxy, RequestState, StaticPicker, Worker, _target_url
+from gateway.registry import Registry
+from gateway.router import Router
 from mockworker import Config as MockConfig
 from mockworker import Server as MockServer
 
@@ -221,11 +223,6 @@ def test_upstream_cookies_do_not_leak_between_clients(serve) -> None:
 # uvicorn does at shutdown) or make send() hang (a client that stops reading).
 
 
-class _NoWorker:
-    def pick(self, scope, body: bytes) -> Worker | None:
-        return None
-
-
 @dataclass
 class Lifecycle:
     """What one request did, as seen by the hooks and the fake client."""
@@ -242,7 +239,7 @@ class Lifecycle:
 
 async def _run(
     cfg: Config,
-    worker: Worker | None,
+    router: Router,
     *,
     body: bytes | None,
     headers: list[tuple[bytes, bytes]],
@@ -268,8 +265,7 @@ async def _run(
         out.pending_tasks = [t.get_coro().__qualname__ for t in others]
         out.open_upstream_responses = sum(not r.is_closed for r in responses)
 
-    picker = StaticPicker(worker) if worker else _NoWorker()
-    proxy = Proxy(cfg, picker, Hooks(worker_picked=picked, stream_end=ended))
+    proxy = Proxy(cfg, router, Hooks(worker_picked=picked, stream_end=ended))
     # The one reach inside: record upstream responses, to check they are
     # closed by the time stream_end runs.
     upstream_send = proxy.client.send
@@ -339,9 +335,11 @@ async def _run(
 class Case:
     id: str
     outcome: Outcome
-    picked: bool  # a worker was chosen: Week 2 reserves a slot here and must release it
+    picked: bool  # a worker was chosen, so a slot was reserved and must be released once
     status: int  # status line the client got
-    upstream: str = "mock"  # "mock", "down" (nothing listens) or "none" (picker has no worker)
+    # "mock"; "down" (health says up, nothing listens); "unhealthy" (the only
+    # worker is down, so the router has none); "broken_picker" (policy raises)
+    upstream: str = "mock"
     cfg: dict[str, Any] = field(default_factory=dict)
     stream: bool = True
     max_tokens: int = 1000  # long enough that the stream is still running when the case acts
@@ -358,7 +356,8 @@ LIFECYCLE_CASES = [
     Case("completed", Outcome.OK, True, 200, max_tokens=3),
     Case("body_too_large", Outcome.BAD_REQUEST, False, 413, cfg={"max_body_bytes": 10}),
     Case("body_too_slow", Outcome.BAD_REQUEST, False, 408, cfg={"body_timeout": 0.2}, no_body=True),
-    Case("no_worker", Outcome.NO_WORKER, False, 503, upstream="none"),
+    Case("no_worker", Outcome.NO_WORKER, False, 503, upstream="unhealthy"),
+    Case("picker_raises", Outcome.NO_WORKER, False, 503, upstream="broken_picker"),
     Case("upstream_down", Outcome.UPSTREAM_ERROR, True, 502, upstream="down"),
     Case(
         "timeout_before_headers",
@@ -380,20 +379,28 @@ LIFECYCLE_CASES = [
 @pytest.mark.parametrize("case", LIFECYCLE_CASES, ids=lambda c: c.id)
 def test_request_lifecycle(serve, case: Case) -> None:
     """Every path a request can end on calls stream_end exactly once, with an
-    outcome, after everything the request started upstream is closed. Week 2
-    releases a worker reservation there, so this is the contract it relies on."""
-    worker = None
-    if case.upstream == "mock":
-        worker = Worker("w0", httpx.URL(serve(MockServer(MockConfig(ttft=0.02, itl=0.02)), lifespan="off")))
-    elif case.upstream == "down":
-        worker = Worker("w0", httpx.URL("http://127.0.0.1:1"))
+    outcome, after everything the request started upstream is closed, and
+    releases the worker it reserved exactly once (none if it picked none)."""
+    if case.upstream == "down":
+        url = "http://127.0.0.1:1"  # nothing listens on port 1
+    else:
+        url = serve(MockServer(MockConfig(ttft=0.02, itl=0.02)), lifespan="off")
+    registry = Registry([Worker("w0", httpx.URL(url))])
+    registry.record_probe("w0", case.upstream != "unhealthy", "test")
+    router = Router(registry, "least-request")
+    if case.upstream == "broken_picker":
+
+        def broken(candidates, body):
+            raise RuntimeError("bug in policy")
+
+        router._policy = broken
     body = json.dumps({"model": "mock", "stream": case.stream, "max_tokens": case.max_tokens}).encode()
     headers = [(k.lower().encode(), v.encode()) for k, v in case.mock_headers.items()]
 
     got = asyncio.run(
         _run(
             Config(**case.cfg),
-            worker,
+            router,
             body=None if case.no_body else body,
             headers=headers,
             disconnect_after=case.disconnect_after,
@@ -412,3 +419,7 @@ def test_request_lifecycle(serve, case: Case) -> None:
     assert got.task_cancelled == case.cancel_after_first_chunk, "CancelledError must reach the caller, and only then"
     if case.cancel_after_first_chunk:
         assert got.ended_when_closed == 1, "aclose() returned before the cancelled request ended"
+    # Release: each call counts one outcome, so a double release shows as 2.
+    w0 = registry.states[0]
+    assert w0.in_flight == 0, "reservation leaked"
+    assert w0.outcomes == ({str(case.outcome): 1} if case.picked else {}), w0.outcomes

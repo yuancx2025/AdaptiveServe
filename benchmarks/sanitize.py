@@ -1,7 +1,8 @@
 """Copy a run from runs/ (private, gitignored) to experiments/raw/ (committed).
 
 What it does:
-  * copies only data files: *.json, *.csv, metrics *.txt, job.sbatch;
+  * copies only data files: *.json, *.csv, metrics *.txt, job.sbatch,
+    gpu-topology.txt;
     never server logs or slurm-*.out, which contain hostnames and paths;
   * drops JSON keys that can hold prompt or output text;
   * replaces SCRUB_TERMS (from deploy/slurm/site.env or the environment),
@@ -27,7 +28,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 DATA_SUFFIXES = {".json", ".csv"}
 METRIC_FILES = re.compile(r"^vllm-metrics-.*\.txt$")
-EXTRA_FILES = {"job.sbatch"}
+EXTRA_FILES = {"job.sbatch", "gpu-topology.txt"}
 TEXT_KEYS = {"prompt", "prompts", "generated_texts", "texts", "input", "inputs", "output", "outputs", "messages"}
 PATH_PATTERNS = [
     re.compile(r"/(?:home|Users|usr/xtmp|scratch|work|tmp)/[A-Za-z0-9._-]+"),

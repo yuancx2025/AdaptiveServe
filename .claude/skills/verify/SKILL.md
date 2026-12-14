@@ -5,7 +5,7 @@ description: Drive the AdaptiveServe gateway the way a client does (real mockwor
 
 # Verify AdaptiveServe
 
-The user-facing surface is the gateway's HTTP API (`/v1/completions`, `/v1/chat/completions`, `/healthz`), consumed by SSE clients. This skill launches a disposable local stack and drives it with `curl`. No GPU is needed: the mockworker stands in for vLLM, and its per-request headers inject faults.
+The user-facing surface is the gateway's HTTP API (`/v1/completions`, `/v1/chat/completions`, `/healthz`, and on a routed gateway `/readyz` and `/debug/workers`), consumed by SSE clients. This skill launches a disposable local stack and drives it with `curl`. No GPU is needed: the mockworker stands in for vLLM, and its per-request headers inject faults.
 
 Feature recipes live in [`features/`](features/README.md). Read the index, then the feature file for what you changed. A proof that drives one convenient path is incomplete when the map lists others.
 
@@ -15,16 +15,18 @@ The harness is `.claude/skills/verify/scripts/verify.sh`. Run it from the repo r
 
 ```bash
 RUN_DIR=$(.claude/skills/verify/scripts/verify.sh launch)
-source "$RUN_DIR/state.env"   # sets MOCK, GW, GW_DEAD, *_PID, IDLE_TIMEOUT, REQUEST_TIMEOUT, GIT_REV
+source "$RUN_DIR/state.env"   # sets MOCK, MOCK_B, GW, GW_DEAD, GW_FLEET, *_PID, IDLE_TIMEOUT, REQUEST_TIMEOUT, GIT_REV
 ```
 
-It runs `uv sync`, picks free ports, and starts three processes from `.venv/bin/python`:
+It runs `uv sync`, picks free ports, and starts five processes from `.venv/bin/python`:
 
-- mockworker at `$MOCK` (TTFT 50ms, ITL 10ms)
+- mockworker A at `$MOCK` (TTFT 50ms, ITL 10ms)
+- mockworker B at `$MOCK_B` (TTFT 100ms, ITL 30ms), slower on purpose
 - gateway at `$GW` → mockworker, with `--idle-timeout 1s --request-timeout 4s` so timeout paths finish in seconds
 - gateway at `$GW_DEAD` → a port nothing listens on (proves the upstream-down path)
+- gateway at `$GW_FLEET` → `mock-a` and `mock-b` via `--worker`, least-request, health probes every 200ms with a threshold of 2
 
-It is ready when the command prints `RUN_DIR`: it has already waited for `/health` and both `/healthz`. Tunables: `VERIFY_IDLE_TIMEOUT`, `VERIFY_REQUEST_TIMEOUT`, `VERIFY_TTFT`, `VERIFY_ITL`; `PYTHON=/path/to/python` skips `uv sync`. Each launch uses fresh ports and its own run dir, so parallel runs never share an instance. Never drive the user's own `make run-gateway` instance on :8080.
+It is ready when the command prints `RUN_DIR`: it has already waited for both `/health`, both static `/healthz` and the fleet's `/readyz`. Tunables: `VERIFY_IDLE_TIMEOUT`, `VERIFY_REQUEST_TIMEOUT`, `VERIFY_TTFT`, `VERIFY_ITL`; `PYTHON=/path/to/python` skips `uv sync`. Each launch uses fresh ports and its own run dir, so parallel runs never share an instance. Never drive the user's own `make run-gateway` instance on :8080.
 
 ## Doctor
 
@@ -44,9 +46,11 @@ Plain `curl` against `$GW`. Always pass `-N` for streams and an `X-Request-ID: v
 | `X-Mock-ITL-Ms: N` | delay between tokens |
 | `X-Mock-Fail-After: N` | worker drops the connection after N tokens (simulated crash) |
 
-Upstream-side truth comes from `.claude/skills/verify/scripts/verify.sh metrics "$RUN_DIR"`, which prints the mockworker's `mock_requests_total{outcome=started|completed|cancelled|failed}` counters. Read them before and after a drive.
+Upstream-side truth comes from `.claude/skills/verify/scripts/verify.sh metrics "$RUN_DIR" [a|b]`, which prints that mockworker's `mock_requests_total{outcome=started|completed|cancelled|failed}` counters (default `a`) and the vLLM-style gauge `vllm:num_requests_running` (requests started and not yet ended; `vllm:num_requests_waiting` is always 0). Read them before and after a drive.
 
-Gateway truth is the `request finished` JSON line in `"$RUN_DIR/gateway.log"`: `request_id`, `status`, `outcome`, `truncated`, `bytes`, `duration_ms`, `ttfb_ms`, `worker`. Outcomes: `ok`, `bad_request`, `no_worker`, `client_cancelled`, `upstream_error`, `upstream_idle_timeout`, `request_timeout`, `client_write_error`.
+To make a worker disappear and come back, run `verify.sh stop-mock "$RUN_DIR" a|b` and `verify.sh start-mock "$RUN_DIR" a|b`. Start reuses the same port and updates `state.env`; source it again afterwards.
+
+Gateway truth is the `request finished` JSON line in `"$RUN_DIR/gateway.log"` (`gateway-fleet.log` for `$GW_FLEET`): `request_id`, `status`, `outcome`, `truncated`, `bytes`, `duration_ms`, `ttfb_ms`, `worker`. Outcomes: `ok`, `upstream_4xx`, `upstream_5xx`, `bad_request`, `no_worker`, `client_cancelled`, `upstream_error`, `upstream_idle_timeout`, `request_timeout`, `client_write_error`. `gateway-fleet.log` also has `worker health changed` lines, and `curl -sS "$GW_FLEET/debug/workers"` shows each worker's health, in-flight count and finished requests by outcome.
 
 ## Evidence
 
@@ -67,7 +71,7 @@ Proof standards:
 .claude/skills/verify/scripts/verify.sh cleanup "$RUN_DIR"
 ```
 
-Kills only the three PIDs recorded in `state.env` (SIGTERM, then SIGKILL after 5 s), never by process name. `"$RUN_DIR"` and its evidence stay. Run cleanup after failed iterations too, so ports and processes are not stranded.
+Kills only the five PIDs recorded in `state.env` (SIGTERM, then SIGKILL after 5 s), never by process name. `"$RUN_DIR"` and its evidence stay. Run cleanup after failed iterations too, so ports and processes are not stranded.
 
 ## Out of reach locally
 

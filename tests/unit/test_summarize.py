@@ -18,6 +18,7 @@ def summarize(results: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def write_runs(tmp_path: Path, **runs: dict) -> Path:
+    tmp_path.mkdir(parents=True, exist_ok=True)
     for name, data in runs.items():
         (tmp_path / f"{name}.json").write_text(json.dumps(data))
     return tmp_path
@@ -51,3 +52,71 @@ def test_missing_keys_warn_instead_of_failing(tmp_path: Path) -> None:
     r = summarize(write_runs(tmp_path, old_vllm={"completed": 20}), "--expect-output-len", "128")
     assert r.returncode == 0
     assert "completeness not checked" in r.stderr and "output length not checked" in r.stderr
+
+
+def worker(wid: str, in_flight: int = 0, transitions: int = 1, **outcomes: int) -> dict:
+    return {"id": wid, "health": "up", "in_flight": in_flight, "transitions": transitions, "outcomes": outcomes}
+
+
+def write_routes(tmp_path: Path, name: str, before: list[dict], after: list[dict]) -> Path:
+    routes = tmp_path / "routes"
+    routes.mkdir(exist_ok=True)
+    for side, workers in (("before", before), ("after", after)):
+        (routes / f"{name}-{side}.json").write_text(json.dumps({"policy": "round-robin", "workers": workers}))
+    return routes
+
+
+def test_routes_count_requests_per_worker(tmp_path: Path) -> None:
+    results = write_runs(tmp_path / "results", B_c8_r1=COMPLETE, A_c8_r1=COMPLETE, warmup_B_r1={"completed": 1})
+    write_routes(tmp_path, "A_c8_r1", [worker("a", ok=5)], [worker("a", ok=26)])
+    routes = write_routes(
+        tmp_path, "B_c8_r1", [worker("a", ok=26), worker("b", ok=5)], [worker("a", ok=37), worker("b", ok=15)]
+    )
+    r = summarize(results, "--routes", str(routes))
+    assert r.returncode == 0, r.stderr
+    rows = {row["name"]: row for row in csv.DictReader(io.StringIO(r.stdout))}
+    assert list(rows) == ["A_c8_r1", "B_c8_r1"], "warm-ups are not results"
+    assert (rows["A_c8_r1"]["routed_a"], rows["A_c8_r1"]["routed_b"]) == ("21", "")
+    assert (rows["B_c8_r1"]["routed_a"], rows["B_c8_r1"]["routed_b"]) == ("11", "10")
+
+
+@pytest.mark.parametrize(
+    ("after", "problem"),
+    [
+        ([worker("a", ok=26), worker("b", transitions=3, ok=10)], "b health transitions during the run: 2"),
+        ([worker("a", in_flight=1, ok=25), worker("b", ok=10)], "a requests in flight at the end: 1"),
+        (
+            [worker("a", ok=24, upstream_error=1, no_worker=1), worker("b", ok=10)],
+            "gateway outcomes other than ok: no_worker=1, upstream_error=1",
+        ),
+        ([worker("a", ok=26)], "workers changed during the run: ['a', 'b'] -> ['a']"),
+    ],
+    ids=["health_change", "in_flight_at_end", "not_ok_outcomes", "worker_set_changed"],
+)
+def test_routes_reject_a_disturbed_run(tmp_path: Path, after: list[dict], problem: str) -> None:
+    results = write_runs(tmp_path / "results", B_c8_r1=COMPLETE)
+    routes = write_routes(tmp_path, "B_c8_r1", [worker("a", ok=5), worker("b", ok=0)], after)
+    r = summarize(results, "--routes", str(routes))
+    assert r.returncode == 1
+    assert f"INCOMPLETE: B_c8_r1: {problem}" in r.stderr
+
+
+def test_drills_are_reported_not_rejected(tmp_path: Path) -> None:
+    killed = {**COMPLETE, "completed": 17, "failed": 3}
+    results = write_runs(tmp_path / "results", drill_kill=killed)
+    routes = write_routes(
+        tmp_path, "drill_kill", [worker("a"), worker("b")], [worker("a", ok=12), worker("b", transitions=2, ok=5)]
+    )
+    r = summarize(results, "--routes", str(routes))
+    assert r.returncode == 0, r.stderr
+    assert "DRILL: drill_kill: 3 requests failed" in r.stderr
+    assert "DRILL: drill_kill: b health transitions during the run: 1" in r.stderr
+    assert "INCOMPLETE" not in r.stderr
+
+
+def test_run_without_route_snapshots_warns(tmp_path: Path) -> None:
+    results = write_runs(tmp_path / "results", B_c8_r1=COMPLETE)
+    (tmp_path / "routes").mkdir()
+    r = summarize(results, "--routes", str(tmp_path / "routes"))
+    assert r.returncode == 0
+    assert "warning: B_c8_r1: no route snapshots: routing not checked" in r.stderr

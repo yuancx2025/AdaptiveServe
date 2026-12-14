@@ -4,15 +4,15 @@ This directory is the maintained source for verifying the gateway's user-facing 
 
 ## Baseline preconditions
 
-- A stack launched by `verify.sh launch` in this run, with `state.env` sourced (`$GW`, `$GW_DEAD`, `$MOCK`, `$RUN_DIR`).
+- A stack launched by `verify.sh launch` in this run, with `state.env` sourced (`$GW`, `$GW_DEAD`, `$GW_FLEET`, `$MOCK`, `$MOCK_B`, `$RUN_DIR`).
 - `verify.sh doctor "$RUN_DIR"` printed no `FAIL`.
-- Default launch settings: idle timeout 1s, request cap 4s, TTFT 50ms, ITL 10ms. Recipes that depend on these values say so.
+- Default launch settings: idle timeout 1s, request cap 4s, mock A TTFT 50ms and ITL 10ms, mock B TTFT 100ms and ITL 30ms; `$GW_FLEET` uses least-request and probes every 200ms with a threshold of 2. Recipes that depend on these values say so.
 
 ## Driving conventions
 
 - One `X-Request-ID: verify-<feature>-<n>` per drive, so the client output, gateway log and mockworker log line up.
 - Use `curl -sSN` for streams. Use `-D -` when headers are part of the proof.
-- Fault injection goes through `X-Mock-*` request headers only. Never restart the stack with different flags in the middle of a recipe.
+- Fault injection goes through `X-Mock-*` request headers, or `verify.sh stop-mock`/`start-mock` for a worker that is gone. Never restart the stack with different flags in the middle of a recipe.
 - Read `verify.sh metrics "$RUN_DIR"` before and after any drive whose proof is on the upstream side.
 
 ## Proof and skip reporting
@@ -33,3 +33,5 @@ Each feature file has an H1 and one paragraph on the user-visible behavior, then
 - [Timeouts](./timeouts.md): a silent worker is cut off by the idle timer, a slow-but-alive one is not, and the request cap bounds total time.
 - [Upstream failures and bad requests](./upstream-failures.md): a worker crash truncates the stream, a down worker is 502, an oversized body is 413.
 - [Request IDs](./request-ids.md): `X-Request-ID` is kept or replaced, echoed, forwarded and logged, along with `X-Worker-ID`.
+- [Routing across workers](./routing.md): `X-Worker-ID` names the routed worker, least-request balances load, and `/debug/workers` shows in-flight requests returning to 0.
+- [Worker health and readiness](./health.md): a worker that fails its health checks gets no new requests until it recovers; `/readyz` is 503 when no worker is up.

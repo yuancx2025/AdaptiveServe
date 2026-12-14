@@ -174,11 +174,21 @@ class Server:
         }
 
     def _metrics(self) -> str:
-        """A few counters in Prometheus text format."""
+        """Request counters in Prometheus text format, plus vLLM's two queue
+        gauges, which benchmarks/route_sampler.py reads from real replicas.
+        The mock has no queue: every request runs as soon as it arrives."""
         st = self.stats()
         lines = ["# TYPE mock_requests_total counter"]
         for outcome in ("started", "completed", "cancelled", "failed"):
             lines.append(f'mock_requests_total{{outcome="{outcome}"}} {getattr(st, outcome)}')
+        running = st.started - st.completed - st.cancelled - st.failed
+        label = f'{{model_name="{self.cfg.model}"}}'
+        lines += [
+            "# TYPE vllm:num_requests_running gauge",
+            f"vllm:num_requests_running{label} {running}",
+            "# TYPE vllm:num_requests_waiting gauge",
+            f"vllm:num_requests_waiting{label} 0",
+        ]
         return "\n".join(lines) + "\n"
 
 
