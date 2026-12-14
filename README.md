@@ -32,7 +32,7 @@ engines, failure drills on real vLLM, and a reproducible one-vs-two-replica
 comparison.** No speedup is required.
 
 - [x] Worker registry (health, in-flight requests) and round-robin / least-request policies
-- [ ] Reservations released exactly once on every request outcome (`Picker.release`)
+- [x] Reservations released exactly once on every request outcome (`Picker.release`)
 - [ ] Active health checks with a failure threshold; `/readyz`, `/debug/workers`
 - [ ] Multi-worker CLI (`--worker`, `--policy`); verify-skill features for routing and health
 - [ ] Slurm jobs: two placed replicas, routing samplers, failure drills

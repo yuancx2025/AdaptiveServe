@@ -48,22 +48,36 @@ class Worker:
 
 
 class Picker(Protocol):
-    """Chooses a worker for a request. Week 1 uses StaticPicker; Week 2 adds
-    round-robin and least-request; Week 3 adds prefix-aware routing, which is
-    why the already-read body is passed in. Return None if no worker is
-    available. Must not block (it runs on the event loop)."""
+    """Chooses a worker for a request: StaticPicker, or gateway.router.Router
+    (round-robin, least-request); Week 3 adds prefix-aware routing, which is
+    why the already-read body is passed in. Both methods run on the event
+    loop, so they must be fast and must not block or await.
+
+    pick() returns None if no worker is available. A picker that tracks load
+    reserves the worker inside pick(), as its last step: if pick() raises,
+    the proxy answers 503 and never calls release().
+
+    release() is called by the proxy exactly once for every request whose
+    pick() returned a worker (rs.worker is set), after the request's tasks
+    and upstream response have finished, with rs.outcome set. It must never
+    raise."""
 
     def pick(self, scope: Scope, body: bytes) -> Worker | None: ...
+
+    def release(self, rs: RequestState) -> None: ...
 
 
 @dataclass(frozen=True)
 class StaticPicker:
-    """Always returns the same worker."""
+    """Always returns the same worker. Tracks nothing, so release is a no-op."""
 
     worker: Worker
 
     def pick(self, scope: Scope, body: bytes) -> Worker | None:
         return self.worker
+
+    def release(self, rs: RequestState) -> None:
+        pass
 
 
 class Outcome(StrEnum):
@@ -115,11 +129,11 @@ class Hooks:
 
     Lifecycle contract (enforced by tests/unit/test_proxy.py::test_request_lifecycle):
       - worker_picked runs at most once, and rs.worker is set exactly when it
-        ran. A worker slot reserved at pick time (Week 2) must therefore be
-        released exactly when rs.worker is not None.
+        ran.
       - stream_end runs exactly once per request, last: after every task and
-        upstream response the request opened has finished, and with
-        rs.outcome set. That is the place to release a reservation.
+        upstream response the request opened has finished, after
+        Picker.release(), and with rs.outcome set. Hooks are for
+        instrumentation; worker reservations are the picker's job.
       - failure runs when the proxy itself ends a request early (bad request,
         no worker, timeouts, transport errors, client gone). It does not run
         for an HTTP error the worker sent (relayed as is; see rs.outcome), a
@@ -390,6 +404,11 @@ class Proxy:
             rs.truncated = rs.status != 0
 
     def _finish(self, rs: RequestState) -> None:
+        # First, so the worker slot is free even if a hook misbehaves. It runs
+        # in __call__'s finally, after the TaskGroup in _serve has closed the
+        # relay, the watcher and the upstream response.
+        if rs.worker is not None:
+            self.picker.release(rs)
         if self.hooks.stream_end:
             self.hooks.stream_end(rs)
         now = time.monotonic()
