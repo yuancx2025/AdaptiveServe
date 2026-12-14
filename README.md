@@ -35,8 +35,8 @@ comparison.** No speedup is required.
 - [x] Reservations released exactly once on every request outcome (`Picker.release`)
 - [x] Active health checks with a failure threshold; `/readyz`, `/debug/workers`
 - [x] Multi-worker CLI (`--worker`, `--policy`); verify-skill features for routing and health
-- [ ] Slurm jobs: two placed replicas, routing samplers, failure drills
-- [ ] `docs/reports/02-distributed.md`: predictions, one vs. two replicas, RR vs. LR, drills
+- [ ] Slurm jobs: two placed replicas, routing samplers, failure drills (scripts ready; bring-up not yet run)
+- [ ] [`docs/reports/02-distributed.md`](docs/reports/02-distributed.md): predictions (written), one vs. two replicas, RR vs. LR, drills
 
 ## Architecture boundary
 
@@ -72,6 +72,7 @@ internal cache hashes. It only sees requests, response bytes, timings and
 | Known workarounds | Triton attention + native sampler (FlashInfer JIT fails); NCCL socket transport |
 | Controlled single-GPU baseline | ✅ Dec 13: [Report 01](docs/reports/01-baseline.md) (one run per point, prefix cache on) |
 | Gateway on cluster | ⏳ script ready, not yet run: `deploy/slurm/gateway-overhead.sbatch` |
+| Two replicas on cluster | ⏳ scripts ready, not yet run: `week2-replicas.sbatch` (start with `BRINGUP_ONLY=1`), `week2-drills.sbatch` |
 | Local dev (Mac) | Python ≥ 3.11 and [uv](https://docs.astral.sh/uv/); `uv sync` (no Go needed) |
 
 Details and failed attempts: [`docs/notes/environment.md`](docs/notes/environment.md).
@@ -125,7 +126,7 @@ process on one event loop, so that is where its limit shows first.
 | `mockworker/` | `python -m mockworker`: CPU fake vLLM (TTFT/ITL knobs, crash injection) |
 | `tests/unit`, `tests/e2e` | per-module tests; gateway + mockworker over real sockets |
 | `learning/` | theory scripts and notes, one folder per topic |
-| `benchmarks/` | run manifests, sanitizer, result summaries |
+| `benchmarks/` | run manifests, sanitizer, result summaries, route sampler |
 | `deploy/slurm/` | sbatch scripts; site values in gitignored `site.env` |
 | `experiments/raw/` | sanitized raw results (committed); `runs/` stays local |
 | `docs/decisions/` | short decision records |

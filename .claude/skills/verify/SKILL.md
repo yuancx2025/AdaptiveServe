@@ -46,7 +46,7 @@ Plain `curl` against `$GW`. Always pass `-N` for streams and an `X-Request-ID: v
 | `X-Mock-ITL-Ms: N` | delay between tokens |
 | `X-Mock-Fail-After: N` | worker drops the connection after N tokens (simulated crash) |
 
-Upstream-side truth comes from `.claude/skills/verify/scripts/verify.sh metrics "$RUN_DIR" [a|b]`, which prints that mockworker's `mock_requests_total{outcome=started|completed|cancelled|failed}` counters (default `a`). Read them before and after a drive.
+Upstream-side truth comes from `.claude/skills/verify/scripts/verify.sh metrics "$RUN_DIR" [a|b]`, which prints that mockworker's `mock_requests_total{outcome=started|completed|cancelled|failed}` counters (default `a`) and the vLLM-style gauge `vllm:num_requests_running` (requests started and not yet ended; `vllm:num_requests_waiting` is always 0). Read them before and after a drive.
 
 To make a worker disappear and come back, run `verify.sh stop-mock "$RUN_DIR" a|b` and `verify.sh start-mock "$RUN_DIR" a|b`. Start reuses the same port and updates `state.env`; source it again afterwards.
 

@@ -6,7 +6,7 @@
 #   .claude/skills/verify/scripts/verify.sh launch            # prints RUN_DIR
 #   .claude/skills/verify/scripts/verify.sh doctor  RUN_DIR
 #   source RUN_DIR/state.env                                   # MOCK, MOCK_B, GW, GW_DEAD, GW_FLEET urls
-#   .claude/skills/verify/scripts/verify.sh metrics RUN_DIR [a|b]   # mockworker counters (default a)
+#   .claude/skills/verify/scripts/verify.sh metrics RUN_DIR [a|b]   # mockworker counters and queue gauges (default a)
 #   .claude/skills/verify/scripts/verify.sh stop-mock  RUN_DIR a|b  # stop one mockworker
 #   .claude/skills/verify/scripts/verify.sh start-mock RUN_DIR a|b  # start it again on the same port
 #   .claude/skills/verify/scripts/verify.sh cleanup RUN_DIR
@@ -168,7 +168,7 @@ mock_url() { if [[ ${1:-a} == b ]]; then echo "$MOCK_B"; else echo "$MOCK"; fi; 
 
 cmd_metrics() {
   load_state "${1:-}"
-  curl -fsS "$(mock_url "${2:-a}")/metrics" | grep '^mock_requests_total'
+  curl -fsS "$(mock_url "${2:-a}")/metrics" | grep -E '^(mock_requests_total|vllm:num_requests_)'
 }
 
 which_mock() {

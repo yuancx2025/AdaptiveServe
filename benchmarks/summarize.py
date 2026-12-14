@@ -9,6 +9,18 @@ names the run when a run completed fewer requests than it sent, or (with
 --expect-output-len) produced the wrong number of output tokens per request.
 Key names differ slightly across vLLM versions: a missing column is left
 empty, and a check that needs a missing key is skipped with a warning.
+
+With --routes DIR (a Week 2 job's routes/ folder), each run is also checked
+against the gateway's /debug/workers snapshots taken just before and after it,
+DIR/<run>-before.json and DIR/<run>-after.json (benchmarks/route_sampler.py
+snapshot). The run is rejected if a worker changed health during it, if any
+request was in flight at either end, or if the gateway finished any request
+with an outcome other than ok. A routed_<worker> column counts the requests the
+gateway finished on each worker during the run, including the test request
+`vllm bench serve` sends before the measured ones.
+
+Runs named drill_* (failure drills) are reported but never rejected. Runs
+named warmup* are left out.
 """
 
 from __future__ import annotations
@@ -17,6 +29,7 @@ import argparse
 import csv
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 COLUMNS = [
@@ -61,33 +74,72 @@ def check(data: dict, expect_output_len: int | None) -> tuple[list[str], list[st
     return problems, warnings
 
 
+def route_check(before: dict, after: dict) -> tuple[dict[str, int], list[str]]:
+    """Requests the gateway finished on each worker between two snapshots,
+    and the problems that make the run invalid."""
+    start = {w["id"]: w for w in before["workers"]}
+    end = {w["id"]: w for w in after["workers"]}
+    if start.keys() != end.keys():
+        return {}, [f"workers changed during the run: {sorted(start)} -> {sorted(end)}"]
+    routed: dict[str, int] = {}
+    problems: list[str] = []
+    not_ok: Counter[str] = Counter()
+    for wid, w in end.items():
+        if changes := w["transitions"] - start[wid]["transitions"]:
+            problems.append(f"{wid} health transitions during the run: {changes}")
+        for when, snap in (("start", start[wid]), ("end", w)):
+            if snap["in_flight"]:
+                problems.append(f"{wid} requests in flight at the {when}: {snap['in_flight']}")
+        finished = Counter(w["outcomes"]) - Counter(start[wid]["outcomes"])
+        routed[wid] = finished.total()
+        not_ok.update({k: v for k, v in finished.items() if k != "ok"})
+    if not_ok:
+        problems.append("gateway outcomes other than ok: " + ", ".join(f"{k}={v}" for k, v in sorted(not_ok.items())))
+    return routed, problems
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("results_dir", type=Path)
     ap.add_argument("-o", "--output", type=Path)
     ap.add_argument("--expect-output-len", type=int, help="output tokens every request should produce")
+    ap.add_argument("--routes", type=Path, help="folder of <run>-before.json / <run>-after.json route snapshots")
     args = ap.parse_args()
 
-    files = sorted(p for p in args.results_dir.glob("*.json") if p.stem != "warmup")
+    files = sorted(p for p in args.results_dir.glob("*.json") if not p.stem.startswith("warmup"))
     if not files:
         sys.exit(f"no result JSON in {args.results_dir}")
 
-    out = open(args.output, "w", newline="") if args.output else sys.stdout
-    writer = csv.writer(out)
-    writer.writerow(["name", *COLUMNS, *DERIVED])
-    bad = []
+    runs = []
     for f in files:
         data = json.loads(f.read_text())
+        problems, warnings = check(data, args.expect_output_len)
+        routed: dict[str, int] = {}
+        if args.routes:
+            before, after = (args.routes / f"{f.stem}-{side}.json" for side in ("before", "after"))
+            if before.exists() and after.exists():
+                routed, route_problems = route_check(json.loads(before.read_text()), json.loads(after.read_text()))
+                problems += route_problems
+            else:
+                warnings.append("no route snapshots: routing not checked")
+        runs.append((f.stem, data, routed, problems, warnings))
+    worker_ids = list(dict.fromkeys(w for _, _, routed, _, _ in runs for w in routed))
+
+    out = open(args.output, "w", newline="") if args.output else sys.stdout
+    writer = csv.writer(out)
+    writer.writerow(["name", *COLUMNS, *DERIVED, *(f"routed_{w}" for w in worker_ids)])
+    bad = []
+    for name, data, routed, problems, warnings in runs:
         means = (per_request(data, "total_input_tokens"), per_request(data, "total_output_tokens"))
         derived = ["" if m is None else round(m, 1) for m in means]
-        writer.writerow([f.stem, *(data.get(c, "") for c in COLUMNS), *derived])
-        problems, warnings = check(data, args.expect_output_len)
+        writer.writerow([name, *(data.get(c, "") for c in COLUMNS), *derived, *(routed.get(w, "") for w in worker_ids)])
         for w in warnings:
-            print(f"warning: {f.stem}: {w}", file=sys.stderr)
+            print(f"warning: {name}: {w}", file=sys.stderr)
+        drill = name.startswith("drill_")
         for p in problems:
-            print(f"INCOMPLETE: {f.stem}: {p}", file=sys.stderr)
-        if problems:
-            bad.append(f.stem)
+            print(f"{'DRILL' if drill else 'INCOMPLETE'}: {name}: {p}", file=sys.stderr)
+        if problems and not drill:
+            bad.append(name)
     if args.output:
         out.close()
         print(f"wrote {args.output} ({len(files)} runs)")
