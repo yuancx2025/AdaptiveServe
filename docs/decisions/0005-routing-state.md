@@ -45,6 +45,26 @@ Least-request takes the first with the fewest in-flight requests, so ties
 rotate. A fixed "first worker wins" tie-break would send every request to one
 replica at concurrency 1.
 
+**Health.** `gateway/health.py` probes `GET /health` on every worker, every
+2 s with a 1 s timeout by default, on its own HTTP client. The first round
+runs during startup, before the gateway takes traffic. Each worker is a
+three-state machine in the registry:
+
+| from \ probe | ok | fail |
+|---|---|---|
+| unknown | up | down |
+| up | up (failures reset) | down once failures in a row reach the threshold (default 2) |
+| down | up | down |
+
+Only `up` workers get new requests. The threshold exists because vLLM answers
+`/health` on the same event loop that streams every response: under load one
+probe can time out on a healthy replica. A health change never touches
+in-flight counts; requests already running end on their own. Every change is
+logged (`worker health changed`) and counted, and a change during a measured
+benchmark run makes the run invalid. Detection takes up to threshold ×
+interval + timeout (about 5 s with the defaults). There is no passive
+mark-down from failed requests and no retry this week.
+
 ## Consequences
 
 - `test_request_lifecycle` checks, for every way a request can end, that the
