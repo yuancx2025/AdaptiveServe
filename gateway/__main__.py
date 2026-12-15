@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import argparse
 import logging
-import sys
+import re
 
 import httpx
 import uvicorn
@@ -27,19 +27,32 @@ from gateway.router import POLICIES, Router
 DEFAULT_UPSTREAM = "http://127.0.0.1:8000"
 
 
-def parse_worker(text: str) -> Worker:
-    """'gpu-a=http://127.0.0.1:8001' -> Worker. Only http(s) URLs with a host."""
-    worker_id, sep, url = text.partition("=")
-    worker_id = worker_id.strip()
-    if not sep or not worker_id:
-        raise argparse.ArgumentTypeError(f"invalid worker {text!r} (want ID=URL, e.g. gpu-a=http://127.0.0.1:8001)")
+def parse_worker_id(value: str) -> str:
+    if not re.fullmatch(r"[!-~]+", value):
+        raise argparse.ArgumentTypeError("worker ID must contain only visible ASCII without whitespace")
+    return value
+
+
+def parse_base_url(value: str) -> httpx.URL:
+    value = value.strip()
     try:
-        parsed = httpx.URL(url.strip())
-    except httpx.InvalidURL as e:
-        raise argparse.ArgumentTypeError(f"invalid URL in worker {text!r}: {e}") from None
-    if parsed.scheme not in ("http", "https") or not parsed.host:
-        raise argparse.ArgumentTypeError(f"invalid URL in worker {text!r} (want http:// or https:// with a host)")
-    return Worker(worker_id, parsed)
+        url = httpx.URL(value)
+    except httpx.InvalidURL:
+        raise argparse.ArgumentTypeError("worker base URL must be an absolute HTTP(S) URL with a host") from None
+    if url.scheme not in ("http", "https") or not url.host:
+        raise argparse.ArgumentTypeError("worker base URL must be an absolute HTTP(S) URL with a host")
+    # Normalization can erase empty userinfo, queries and fragments.
+    authority = value.partition("://")[2].partition("/")[0]
+    if "@" in authority or "?" in value or "#" in value:
+        raise argparse.ArgumentTypeError("worker base URL cannot include credentials, a query or a fragment")
+    return url
+
+
+def parse_worker(text: str) -> Worker:
+    worker_id, sep, url = text.partition("=")
+    if not sep:
+        raise argparse.ArgumentTypeError("expected ID=URL, e.g. gpu-a=http://127.0.0.1:8001")
+    return Worker(parse_worker_id(worker_id), parse_base_url(url))
 
 
 def main() -> None:
@@ -48,8 +61,15 @@ def main() -> None:
         prog="python -m gateway", description=__doc__.splitlines()[0], formatter_class=argparse.RawTextHelpFormatter
     )
     ap.add_argument("--listen", type=split_listen, default="127.0.0.1:8080", help="host:port to listen on")
-    ap.add_argument("--upstream", help=f"single worker base URL, static routing (default {DEFAULT_UPSTREAM})")
-    ap.add_argument("--worker-id", default="worker-0", help="worker ID for --upstream, in logs and X-Worker-ID")
+    ap.add_argument(
+        "--upstream", type=parse_base_url, help=f"single worker base URL, static routing (default {DEFAULT_UPSTREAM})"
+    )
+    ap.add_argument(
+        "--worker-id",
+        type=parse_worker_id,
+        default="worker-0",
+        help="worker ID for --upstream, in logs and X-Worker-ID",
+    )
     ap.add_argument(
         "--worker",
         type=parse_worker,
@@ -60,7 +80,7 @@ def main() -> None:
     )
     ap.add_argument("--policy", choices=list(POLICIES), default="least-request", help="how to pick a --worker")
     duration = {"type": parse_duration}
-    ap.add_argument("--health-interval", **duration, default=2.0, help="time between health probes of each worker")
+    ap.add_argument("--health-interval", **duration, default=2.0, help="pause after a health probe round")
     ap.add_argument("--health-timeout", **duration, default=1.0, help="deadline for one health probe")
     ap.add_argument(
         "--health-fail-threshold", type=int, default=2, help="failed probes in a row that take a worker out"
@@ -95,17 +115,14 @@ def main() -> None:
         picker = router
         routing = {"policy": router.name, "workers": {w.id: str(w.url) for w in args.worker}}
     else:
-        upstream = httpx.URL(args.upstream or DEFAULT_UPSTREAM)
-        if upstream.scheme not in ("http", "https") or not upstream.host:
-            log.error("invalid --upstream", extra={"fields": {"value": args.upstream}})
-            sys.exit(2)
+        upstream = args.upstream or httpx.URL(DEFAULT_UPSTREAM)
         picker = StaticPicker(Worker(args.worker_id, upstream))
         routing = {"policy": "static", "upstream": str(upstream)}
 
     cfg.request_timeout = args.request_timeout
     cfg.idle_timeout = args.idle_timeout
     cfg.write_timeout = args.write_timeout
-    proxy = Proxy(cfg, picker, log=logging.getLogger("gateway.proxy"))
+    proxy = Proxy(cfg, picker, log=logging.getLogger("gateway.proxy"), policy=routing["policy"])
     host, port = args.listen
     log.info("listening", extra={"fields": {"addr": f"{host}:{port}", **routing}})
 

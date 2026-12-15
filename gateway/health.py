@@ -36,6 +36,9 @@ class HealthMonitor:
 
     async def start(self) -> None:
         """Probes every worker once, then keeps probing in the background.
+
+        The interval is a pause after each round. A slow round adds its own
+        runtime before the next interval begins.
         Returns within about one probe timeout, whether or not any worker
         answered, so no request meets a registry where every worker is still
         unknown only because the first interval has not passed."""

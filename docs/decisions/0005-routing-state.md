@@ -45,8 +45,9 @@ Least-request takes the first with the fewest in-flight requests, so ties
 rotate. A fixed "first worker wins" tie-break would send every request to one
 replica at concurrency 1.
 
-**Health.** `gateway/health.py` probes `GET /health` on every worker, every
-2 s with a 1 s timeout by default, on its own HTTP client. The first round
+**Health.** `gateway/health.py` probes `GET /health` on every worker
+concurrently, with a 1 s timeout by default on its own HTTP client. It sleeps
+2 s after each round finishes, so a slow round adds its runtime to the cadence. The first round
 runs during startup, before the gateway takes traffic. Each worker is a
 three-state machine in the registry:
 
@@ -61,9 +62,11 @@ Only `up` workers get new requests. The threshold exists because vLLM answers
 probe can time out on a healthy replica. A health change never touches
 in-flight counts; requests already running end on their own. Every change is
 logged (`worker health changed`) and counted, and a change during a measured
-benchmark run makes the run invalid. Detection takes up to threshold ×
-interval + timeout (about 5 s with the defaults). There is no passive
-mark-down from failed requests and no retry this week.
+benchmark run makes the run invalid. With the defaults, fast failures and fast peers normally take about 2–4 s
+to detect. If probes consume their full timeout, budget up to about 7 s
+from the fault, including the remainder of the preceding probe round and
+two interval-plus-timeout cycles. Scheduling delays can add time. There is
+no passive mark-down from failed requests and no retry this week.
 
 ## Consequences
 
