@@ -1,8 +1,9 @@
 # Report 02: Two vLLM replicas behind the gateway
 
 **Predictions recorded on December 14, 2026, before any two-GPU run.**
-The measured results, exclusions, and failure timelines are in the results
-section below.
+The results were measured the same day. [Predictions vs.
+measured](#predictions-vs-measured) compares the two, and [v0.2
+acceptance](#v02-acceptance) lists what is still open.
 
 Two questions:
 
@@ -10,7 +11,7 @@ Two questions:
 2. Which policy keeps two replicas busier when requests or replicas differ:
    round robin (RR) or least-request (LR)?
 
-## Setup (planned)
+## Setup
 
 - One node with two NVIDIA RTX PRO 6000 Blackwell Max-Q GPUs and one replica
   per GPU. `placement.csv` records the GPU each engine ran on, matched by
@@ -22,9 +23,9 @@ Two questions:
   utilization 0.45. Prefix caching is off, so repeated prompts cannot be
   served from cache.
 - The gateway is one Python process on one event loop. It is restarted for
-  each condition. It probes each worker's `/health` every 2 s with a 1 s
-  timeout. A worker leaves after two failed probes in a row and returns after
-  one success.
+  each condition. It probes every worker's `/health` with a 1 s timeout and
+  pauses 2 s after each round of probes. A worker leaves after two failed
+  probes in a row and returns after one success.
 - The load generator is `vllm bench serve`, sending through the gateway in a
   closed loop. Each request has 512 input and 128 output tokens with
   `--ignore-eos`. A run sends 20 × concurrency prompts. Each gateway start
@@ -203,13 +204,36 @@ waiting at p95 across all three rounds. At 64 clients the single engine's
 p95 queue was 48 requests. Each of the two engines had a p95 queue of 16
 to 24 requests. Median absolute disagreement between gateway reservations
 and the sum of engine running and waiting counts was zero in the recorded
-windows.
+windows. Only that median is committed for each cell. The largest
+disagreement is in each run's `route-samples.csv` and has not been
+summarized.
 
 At concurrency 32 on identical replicas, least-request delivered 1,520.56
-output tokens/s against round robin's 1,577.21. Least-request throughput
-was lower by 2.9–3.7% across the three paired rounds. Median p95 TTFT was
-491 ms with least-request and 482 ms with round robin. This fixed-length
-comparison shows a small round-robin advantage in this configuration.
+output tokens/s against round robin's 1,577.21. Least-request was lower by
+2.9–3.7% in each of the three paired rounds, while round robin's three
+rounds were within 0.4% of each other, so the gap is larger than the
+run-to-run spread. Median p95 TTFT was 491 ms with least-request and 482 ms
+with round robin. The prediction was no difference, and the cause is not
+established.
+
+The committed samples show that least-request let the engines' queues
+drift apart. Under least-request, each engine's p95 waiting count was 1–3
+requests (peak 3–5); under round robin it was 0. Least-request split the 640
+requests 319/321, 319/321 and 324/316, where round robin split them exactly
+320/320. So at times one engine held a 17th request in its queue while the
+other had a free slot.
+
+One untested hypothesis: the gateway releases a reservation only after it
+has relayed `[DONE]` and read the end of the upstream response, but
+`vllm bench serve` sends its next request as soon as it reads `[DONE]`. If
+the gateway routes that request before the release, least-request sees both
+workers at 16, breaks the tie by rotation, and may pick the engine with no
+free slot. Round robin ignores the counts, so it is unaffected. To test it,
+rebuild each request's start time from a C run's gateway log (log time minus
+`duration_ms`) and count the requests in flight at each start. A start that
+finds 32 already in flight means a reservation outlived its request. Weeks 3
+and 4 route on these same counts, so the answer matters beyond this table.
+
 At concurrency 64, the gateway used 29–30% of one core at p95 and peaked
 at 33%, below the CPU threshold in the predictions.
 
@@ -233,9 +257,18 @@ The client interrupted a decoding stream on replica A. The gateway logged
 `client_cancelled` with a truncated 200 response. The gateway reservation
 and the engine's running gauge both fell from one to zero by the first
 sample after disconnect, 0.242 s later. Engine waiting stayed at zero. The
-exported abort counter remained at zero and the logs contained no abort
-line for that attempt. The streamed bytes and the running gauge provide
-the cancellation evidence.
+request asked for 2,000 tokens at about 62 tokens/s, so it had about 30 s
+of decoding left when the client left. The running gauge therefore shows
+the engine dropped it.
+
+The predicted abort record did not appear. The abort counter the job read
+stayed at zero, and the vLLM log had no abort line for that request. The
+job saved both replicas' `/metrics` before the drill and again 5 s after
+the disconnect. The change in replica-a's `vllm:generation_tokens_total`
+between those two files would settle it without the counter. About 120
+tokens (2 s at 62 tokens/s) means decoding stopped at the disconnect. More
+than 400 means it continued through the 5 s wait. That comparison has not
+been made yet. The files are in the cluster run directory.
 
 [Sanitized cancellation evidence](../../experiments/raw/week2-drills/cancellation-gauges.csv)
 
@@ -275,20 +308,72 @@ Round robin sent 320. On the eight-slot replica B, p95 waiting fell from
 16–18 requests to nine. The queueing gain came with a slightly higher
 p95 TPOT. In both H1 and H2, median absolute disagreement between gateway
 reservations and running plus waiting requests was zero in the one-second
-samples for each worker and run. The probes are sequential within a sample,
-so transient counts can differ.
+samples for each worker and run. As in the replica sweep, only the median
+is committed. Within a sample the sampler reads the gateway first and then
+each engine, so brief differences are expected.
 
 [Sanitized policy measurements and workload samples](../../experiments/raw/week2-drills/)
 
+### Predictions vs. measured
+
+Measured values are medians across rounds, from the sections above. The
+predicted TTFTs were medians (p50), but the committed summaries hold only
+p95. A p95 is an upper bound for the median, so those rows can show only
+that the measurement does not contradict the prediction.
+
+| Prediction | Predicted | Measured | Held |
+| --- | --- | --- | --- |
+| B / A below the cap (c = 1, 8, 16) | 1.0, 1.03, 1.06 | 1.00, 1.06, 1.12 | Yes; gain slightly larger |
+| B / A above the cap (c = 32, 64) | 2.0, 2.0 | 1.99, 1.99 | Yes |
+| One replica at c ≥ 16 | about 870 tok/s | 789–793 tok/s | No, about 9% lower |
+| A TTFT at c = 32, 64 | p50 ≈ 2.5 s, ≈ 7 s | p95 3.07 s, 8.31 s | Not contradicted |
+| B TTFT at c = 32, 64 | p50 ≈ 0.1–0.25 s, ≈ 2.5 s | p95 0.48 s, 3.19 s | Not contradicted |
+| C vs. B at c = 32 | Equal within run-to-run spread | LR 2.9–3.7% lower in every round | No |
+| H1 | LR has lower p95 TTFT; throughput within 10% | 322 vs. 583 ms; LR +2.7% | Yes |
+| H2 throughput | RR ≈ 950, LR ≈ 1,350 tok/s; LR ≈ 1.4× | RR 858, LR 1,152 tok/s; 1.34× | Ratio roughly; levels 10–15% lower |
+| H2 share sent to replica-a by LR | 65% (implied by 6.8 of 10.5 requests/s) | 64% (407 and 408 of 640) | Yes |
+| Cancellation | `client_cancelled`; running gauge 1 → 0 within 1–2 samples; one abort counted; in-flight 0 | All except the abort count, which stayed 0 | Partly |
+| Kill: time until replica-b is excluded | 2–4 s | 3.29 s | Yes |
+| Kill: 502 responses before exclusion | 8–16 | 12 | Yes |
+| Kill: truncated streams | about 4 | 3 | Yes |
+| Restart until healthy | about 80 s | 39.9 s | Faster than predicted |
+| Gateway CPU, B at c = 64 | below 70% of one core | p95 29–30%, peak 33% | Yes |
+
+One replica was about 9% slower than in Report 01, and the gap grows with
+concurrency: 2.2% at concurrency 1, 5.5% at 8 and 9.3% at 16 (Report 01
+measured 63.37, 462.79 and 869.98 tokens/s). Report 01 ran with the prefix
+cache on, and 48% of its queried prompt tokens were cache hits, so its
+requests did about half the prefill work. A new request's prefill delays
+decoding for the whole running batch, and more concurrent requests mean more
+prefills per second. Missing cache hits would therefore cost more at higher
+concurrency. This is the likely cause, but it was not isolated: one A run at
+concurrency 16 with the prefix cache on would test it. The same effect fits
+two other rows. Below the cap, two replicas split the prefills, so each
+engine's batch is interrupted half as often, which would make B / A larger
+than predicted. The H2 predictions used Report 01's rates, so they inherit
+this offset: round robin landed 10% below its prediction and least-request
+15% below.
+
 ### v0.2 acceptance
 
-Passed on December 14. Two separate TP=1 GPUs were proven by placement and
-direct completions. Round robin alternated and least-request selected the
-idle engine under load. Real-engine workload samples corroborated gateway
-reservations. The deployment demonstrated client cancellation, worker
-exclusion, service from the surviving engine, and traffic returning after
-restart. All 47 planned performance cells passed strict validation across
-the replica, policy-stress, and overhead jobs.
+Not yet closed. The Week 2 runs passed on December 14:
+
+- Placement and direct completions proved two separate TP=1 GPUs.
+- Round robin alternated, and least-request chose the idle engine under
+  load.
+- Real-engine workload samples matched the gateway's reservations.
+- The deployment showed client cancellation, worker exclusion, service from
+  the surviving engine, and traffic returning after restart.
+- All 47 planned performance cells passed strict validation across the
+  replica, policy-stress, and overhead jobs.
+
+Two items remain before the milestone closes:
+
+- The sanitized Week 1 results are not yet in `experiments/raw/`. Gate 2
+  requires them.
+- The raw evidence behind the committed summaries is not yet committed (see
+  [Limitations](#limitations)). Until it is, the routing-validity checks
+  cannot be rerun from the repository.
 
 Early drill launchers stopped at the help-text preflight before measuring
 workloads. The successful retry pinned the corrected script, which leaves
@@ -296,7 +381,39 @@ argument validation to the installed parser. The reported kill run
 intentionally includes its 15 client-visible failures and is excluded from
 steady-state performance comparisons.
 
-The committed evidence includes sanitized manifests, per-cell summary
-columns, placement and routing checks, sampled workload aggregates, and
-drill timelines. The full native results and raw logs remain in the
-cluster job directories.
+## Limitations
+
+- **Evidence in the repository.** The committed files are sanitized
+  manifests and per-cell summaries. Seven of them come from a script that
+  is not in the repository: both `engine-workload.csv` files,
+  `gateway-cpu-summary.csv`, `cancellation-gauges.csv`, `cancellation.json`,
+  `kill-timeline.csv` and `kill-outcomes.json`. Their inputs (result JSON,
+  route snapshots, 1 Hz samples, events, GPU telemetry and metrics scrapes)
+  remain in the cluster run directories.
+- **GPU clocks and power.** `gpu.csv` recorded power draw and, where
+  `nvidia-smi` supports them, SM clocks and clock-event reasons. None of it
+  was analyzed. A clock or power
+  difference between the two GPUs is not ruled out as the cause of small
+  differences such as C vs. B. The 1.99× speedup suggests the GPUs are
+  closely matched.
+- **Statistics.** A, B and C ran three rounds, H1 and H2 two, and each drill
+  once. Each p95 comes from 20 × concurrency requests, so only 20 at
+  concurrency 1. The committed summaries have p95 latencies only, not p50.
+- **Gateway overhead.** The direct-versus-gateway pairs ran at 4 requests/s,
+  far below capacity. Near saturation, the only evidence is the gateway's
+  CPU use at concurrency 64.
+- **Workload and hardware.** One model, one node with two PCIe GPUs, eager
+  execution, prefix caching off and synthetic random prompts. H2 is a
+  deliberately unequal fleet, not a scaling result.
+- **Overhead manifest.** `sanitize.py` removed the `prompts` parameter from
+  the overhead manifest because the name matches a prompt-text key. Each run
+  sent 200 prompts (`summary.csv`). The job now records it as `num_prompts`.
+
+## Open questions for Weeks 3 and 4
+
+- Does least-request act on reservations that outlive their requests (C vs.
+  B above)? Week 3's prefix-aware routing falls back to load, so stale
+  counts would affect it too.
+- In H2, least-request sent 64% of requests to the 16-slot replica because
+  it equalizes in-flight counts, not utilization. Week 4's cost-aware
+  routing should account for each replica's capacity and might send more.

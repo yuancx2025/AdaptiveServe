@@ -24,7 +24,7 @@ explanation of the decode bandwidth bound.**
 - [x] [`docs/reports/01-baseline.md`](docs/reports/01-baseline.md) with the bandwidth explanation (`learning/01_inference/kv_cache_math.py`)
 - [ ] Sanitized Week 1 results in `experiments/raw/`
 
-## Week 2 milestone (Dec 7 – Dec 13, 2026, verified Dec 14)
+## Week 2 milestone (Dec 7 – Dec 13, 2026; GPU runs Dec 14)
 
 Gate: **two real TP=1 vLLM replicas on separate GPUs behind the gateway, routed
 by round robin and least-request, with routing state checked against the
@@ -37,6 +37,7 @@ comparison.** No speedup is required.
 - [x] Multi-worker CLI (`--worker`, `--policy`); verify-skill features for routing and health
 - [x] Slurm jobs: two TP=1 replicas on distinct GPUs, routing samples, and real failure drills
 - [x] [Report 02](docs/reports/02-distributed.md): measured one-versus-two replica and routing-policy comparisons, direct-versus-gateway overhead, and failure evidence
+- [ ] Sanitized raw evidence for the Week 2 runs in `experiments/raw/` (per-cell summaries only so far)
 
 ## Architecture boundary
 

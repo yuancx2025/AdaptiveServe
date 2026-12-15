@@ -16,8 +16,9 @@ DIR/<run>-before.json and DIR/<run>-after.json (benchmarks/route_sampler.py
 snapshot). The run is rejected if a worker changed health during it, if any
 request was in flight at either end, or if the gateway finished any request
 with an outcome other than ok. A routed_<worker> column counts the requests the
-gateway finished on each worker during the run, including the test request
-`vllm bench serve` sends before the measured ones.
+gateway finished on each worker during the run. Some `vllm bench serve`
+versions send one test request before the measured ones, which adds one to
+these counts; with vLLM 0.34.0 they equal the number of prompts.
 
 With --expected-runs FILE, require each planned result listed in the job's
 expected-results.csv (name,num_prompts), including its snapshots when --routes
