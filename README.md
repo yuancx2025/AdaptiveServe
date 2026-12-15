@@ -49,8 +49,11 @@ speedup is required. [Plan](docs/plans/week3-prefix-routing.md).
 - [x] Worker slots freed before the client sees the end of a response ([0005](docs/decisions/0005-routing-state.md))
 - [x] Mock worker with a prefix cache, so cache routing can be tested without a GPU
 - [x] Prefix index and `prefix-aware` / `prefix-hash` policies ([0006](docs/decisions/0006-prefix-routing.md))
+- [x] Week 3 Slurm job, shared-prefix workloads, and predicted-versus-counted cache hits in `summarize.py`
+- [x] Predictions recorded before the GPU runs ([Report 03](docs/reports/03-prefix-routing.md))
 - [ ] Least-request vs. round robin re-run on two GPUs with that fix
 - [ ] Uncached prefill cost measured on one GPU
+- [ ] Policy comparison on two GPUs, with predicted hits within 5 points of vLLM's counts
 
 ## Architecture boundary
 
@@ -147,7 +150,7 @@ process on one event loop, so that is where its limit shows first.
 | `mockworker/` | `python -m mockworker`: CPU fake vLLM (TTFT/ITL knobs, crash injection) |
 | `tests/unit`, `tests/e2e` | per-module tests; gateway + mockworker over real sockets |
 | `learning/` | theory scripts and notes, one folder per topic |
-| `benchmarks/` | run manifests, sanitizer, result summaries, route sampler |
+| `benchmarks/` | run manifests, sanitizer, result summaries, route sampler, shared-prefix workloads, simulator |
 | `deploy/slurm/` | sbatch scripts; site values in gitignored `site.env` |
 | `experiments/raw/` | sanitized raw results (committed); `runs/` stays local |
 | `docs/decisions/` | short decision records |

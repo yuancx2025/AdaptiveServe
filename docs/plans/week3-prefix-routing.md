@@ -29,8 +29,13 @@ gateway's guess about each cache matches what vLLM reports.
 
 The prefill point matters most. The "3,072-token" requests had about 2,048
 tokens cached, so their 103 ms covers roughly 1,024 tokens of prefill.
-Extrapolating, an uncached 3,200-token prompt should take about 270 ms. If that
-holds, prefix routing has much more to gain than the review assumed.
+
+**Updated December 15.** The cache on/off pair in PR #11 gives a measured cost:
+0.051 ms per uncached token under load, so about 165 ms for 3,200 tokens. My
+first extrapolation (270 ms) was too high, and the review's 70 ms too low.
+Predictions now come from a simulator checked against the Week 2 runs; see
+[Report 03](../reports/03-prefix-routing.md), which replaces the simulated
+numbers this plan first had.
 
 ## Order
 
@@ -69,18 +74,17 @@ separate job. Don't cut the index-versus-engine check. It is the gate.
 The fixed baseline script already gives every run its own seed. No new code:
 
 ```bash
-INPUT_LENS="512 1024 2048 3072 3840" CONCURRENCY="1 16" deploy/slurm/submit.sh deploy/slurm/week1-baseline.sbatch w3-prefill
+INPUT_LENS="512 1024 2048 3072 3840" CONCURRENCY=1 deploy/slurm/submit.sh deploy/slurm/week1-baseline.sbatch w3-prefill
 ```
 
 - [ ] Check that cache hits are near 0 in `vllm-metrics-prefix-cache.txt`.
 - [ ] Fit milliseconds per uncached prompt token from the concurrency-1 runs.
-- [ ] Compare throughput at concurrency 16 with Week 2's 789 tokens/s and
-      Week 1's 870. Near 789 means cache hits explain Report 02's 9% gap.
-- [ ] Correct Report 01: its length sweep is not an uncached prefill curve.
+- [x] Explain Report 02's 9% gap: PR #11 measured 851 tokens/s with the cache
+      on and 783 with it off.
+- [x] Correct Report 01: its length sweep is not an uncached prefill curve.
 
-**Decision rule.** At 0.03 ms per token or more, keep the workloads below. Under
-that, a cache hit is too small to see with a 4,096-token context, so add an
-8k-context profile before W3-4.
+**Decision rule.** At 0.03 ms per token or more, keep the workloads below. PR
+#11 measured 0.051, so this job now confirms the cost instead of deciding it.
 
 ## W3-1: Free the worker slot before the client sees the end
 
@@ -97,12 +101,12 @@ be counted as `ok`.
 `tests/unit/test_proxy.py`, ADR 0005, the routing rule in `CLAUDE.md`, and
 Report 02's `[DONE]` hypothesis.
 
-- [ ] **Unit:** a fake client reads `in_flight` when it receives the final body
-      message and must see 0. I tried this: it fails 3 of 3 on current code and
-      passes 3 of 3 with the prototype.
-- [ ] **Unit:** a client that stalls on the final message leaves 0 in flight and
+- [x] **Unit:** on every path, the client must see 0 in flight when it receives
+      the end of the response. Four cases failed before the fix, including the
+      gateway's own 502 and 504, which the prototype missed.
+- [x] **Unit:** a client that stalls on the final message leaves 0 in flight and
       one `client_write_error`. All existing lifecycle cases still pass.
-- [ ] **Live:** `stale_reservation.py` reports 0 stale picks in five runs, and
+- [x] **Live:** 0 of 448 stale picks in five runs (43–105 without the fix), and
       the `verify` routing recipe passes.
 - [ ] **Perf:** GPU-2.
 
@@ -128,10 +132,10 @@ token per uncached block, exports `vllm:prefix_cache_queries_total` and
 **Files:** `mockworker/server.py`, `mockworker/__main__.py`,
 `tests/unit/test_mockworker.py`.
 
-- [ ] **Unit:** a repeated prefix counts hits, eviction follows capacity, reset
-      clears it, and the final block is never counted as a hit.
-- [ ] **Live:** sending one long prompt twice lowers the second TTFT.
-- [ ] **Perf:** with the cache off, smoke timing is unchanged.
+- [x] **Unit:** a repeated prefix counts hits, eviction follows capacity, reset
+      clears it, and the last token is never counted as a hit.
+- [x] **Live:** sending one long prompt twice lowers the second TTFT (434 → 23 ms).
+- [x] **Perf:** with the cache off, smoke timing is unchanged.
 
 ## W3-3: Prefix index and prefix-aware policy
 
@@ -159,68 +163,61 @@ Choices I made, so you can overrule them:
 
 | Choice | Why | Alternative |
 | --- | --- | --- |
-| Threshold starts at 8 | Lowest simulated p95 TTFT on P2 and P3 at 32 clients. SGLang's 32 would never trigger with 16 slots | 4 protects P1 better but gives up hits on P2 |
+| Threshold starts at 8 | Lowest simulated p95 TTFT on P2 and P3 at 32 clients. SGLang's 32 would never trigger with 16 slots | 2 or 4 protects P1 better but gives up hits on P2 |
 | Keep the index running under every policy | Same overhead in each condition, and least-request on P2 is the hardest test of its accuracy | Run it only for `prefix-aware` |
 | Index capacity is a flag set by the job | The job already records each engine's cache size | The gateway scrapes `/metrics`, which adds a startup failure |
 | Forget a worker's entries once it goes down | A restarted engine has an empty cache | Keep them and send requests to a cold cache |
 | Record a prefix when the worker is picked | Simultaneous requests for a new prefix stay together | Record at first byte, which scatters them |
 
-- [ ] **Unit:** shared, diverging and short prompts; LRU eviction; each of the
+- [x] **Unit:** shared, diverging and short prompts; LRU eviction; each of the
       three reasons; a down worker is never picked; its entries are forgotten.
-- [ ] **E2E:** two mocks with caches. Predicted matches equal the mocks' hit
+- [x] **E2E:** two mocks with caches. Predicted matches equal the mocks' hit
       counters, and a hot prefix spills over at the threshold.
-- [ ] **Live:** new `verify` recipe. Repeats of one long prompt keep the same
+- [x] **Live:** new `verify` recipe. Repeats of one long prompt keep the same
       `X-Worker-ID`, and the log gives the reason.
-- [ ] **Perf:** p99 `routing_duration_ms` under 1 ms at 32 clients. My probe took
-      about 0.04 ms for a 16 KB prompt and 6.5 ms for an 8 MB body, so skip
-      hashing above 1 MB.
+- [x] **Perf:** p99 `routing_duration_ms` was 0.08 ms at 32 clients with 16 KB
+      prompts (limit 1 ms). Bodies above 1 MiB are not hashed.
 
-**Optional:** a stateless `prefix-hash` baseline that maps the first blocks to a
-worker. In simulation it matches the index's hit rate, so it shows whether the
-index earns its complexity. The difference appears in tail latency.
+**Also built:** the stateless `prefix-hash` baseline, which maps the first blocks
+to a worker. It shows whether the index earns its complexity.
 
 **Read closely:** the index, the policy and the order inside `pick()`.
 
 ## W3-4: Week 3 job and evidence checks
 
 All workloads use a 3,072-token prefix, a 192-token suffix, 64 output tokens,
-32 clients and 1,600 prompts. Each replica holds 3,000 blocks of 64 tokens, or
-about 62 such prefixes.
+32 clients and 1,600 prompts. [Report 03](../reports/03-prefix-routing.md) has
+the workloads and the predictions.
 
-| Workload | Prefixes | What it tests | Simulated hit share, least-request → prefix-aware |
-| --- | --- | --- | --- |
-| P1 | 20, uniform | Control: both replicas can hold everything | 94% → 94% |
-| P2 | 80, uniform | Fits across two replicas, not in one | 61% → 91% |
-| P3 | 80, skewed (Zipf 1.1) | A hot prefix overloads its replica | 82% → 91% |
-
-These shares come from a rough simulator and exclude each run's first quarter.
-Measured runs include the cold start, which caps P2 at 89%. In P1 the simulator
-has prefix-aware routing raise p95 TTFT (41 → 278 ms), because affinity can
-overfill a replica. Expect a real cost there, and report it.
+**Changed from the first version.** One generator (`benchmarks/prefix_workload.py`)
+writes all three workloads, instead of `prefix_repetition` for two and a custom
+file for the third, so they differ only in prefix count and popularity.
 
 **Files:** `deploy/slurm/week3-prefix.sbatch` (policies and workloads as
-parameters, so Week 4 only adds a policy), `common.sh`, a P3 prompt generator,
-`benchmarks/summarize.py`, and a cleaned-up `benchmarks/cache_sim.py`.
+parameters, so Week 4 only adds a policy), `common.sh`,
+`benchmarks/prefix_workload.py`, `cache_sim.py`, `route_sampler.py`,
+`summarize.py`.
 
-- [ ] Reset both caches before every run, and stop if `success` is not `true`.
-      This needs `VLLM_SERVER_DEV_MODE=1` on the loopback-only replicas.
-- [ ] Save each engine's cache counters before and after every run.
-- [ ] `summarize.py` reports predicted and engine hit share per replica and flags
-      gaps over 5 points.
-- [ ] P3 uses the `custom` dataset with `--skip-chat-template`. Without that flag
-      vLLM rewrites the prompts.
-- [ ] **Live:** the evidence path runs end to end on two caching mocks.
+- [x] Empty both caches before every run, and stop if vLLM does not confirm it.
+- [x] Save each engine's cache counters before and after every run.
+- [x] `summarize.py` reports predicted and counted hit share per replica and warns
+      about gaps over 5 points.
+- [x] Prompts bypass the chat template (`--skip-chat-template`).
+- [x] **Live:** the whole job script runs end to end with stubbed GPU tools and
+      two caching mocks.
 - [ ] **Perf:** gateway CPU stays below the 70%-of-one-core limit from Week 2.
+      Only the cluster run can show this.
 
 ## GPU-3: Measured comparison and Report 03
 
-- [ ] Re-run the simulator with GPU-1's prefill cost. Commit the predictions in
-      `docs/reports/03-prefix-routing.md` before submitting.
-- [ ] Bring-up run first, then P1–P3 × least-request and prefix-aware × 3 paired
-      rounds (18 runs), alternating order.
-- [ ] If the hash baseline exists, add it on P2 and P3 (6 more runs).
+- [x] Commit the predictions in Report 03.
+- [ ] If GPU-1 disagrees with 0.051 ms per token, add a second prediction table
+      (`python -m benchmarks.cache_sim predict --prefill-ms <measured>`).
+- [ ] Bring-up run first, then the matrix: P1–P3 × three policies × 3 rounds (27
+      runs). The simulator expects 70–110 s per run plus startup, so about an
+      hour; the job asks for two.
 - [ ] Report hit share, TTFT, throughput, requests per replica, reason counts and
-      the index-versus-engine table. Sanitize, then commit.
+      the predicted-versus-counted table. Sanitize, then commit.
 
 ## Not this week
 
@@ -231,9 +228,8 @@ parameters, so Week 4 only adds a policy), `common.sh`, a P3 prompt generator,
 
 ## Still unproven
 
-- The 270 ms prefill estimate, until GPU-1.
+- The prefill cost at low load, until GPU-1.
 - That the stale count caused least-request's 3% loss, until GPU-2.
 - Every simulated number above. The simulator approximates vLLM's scheduling.
-
-The probe scripts behind these numbers are in `runs/week3-prep/`, which is
-gitignored and exists only in this worktree.
+- That the gateway's index matches a real vLLM cache, until GPU-3. So far it has
+  only been compared with the mock's.
