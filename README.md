@@ -22,9 +22,9 @@ explanation of the decode bandwidth bound.**
 - [x] Slurm scripts for the baseline and for measuring gateway overhead
 - [x] Run `deploy/slurm/week1-baseline.sbatch`: TTFT vs. prompt length, memory, concurrency sweep (Dec 13)
 - [x] [`docs/reports/01-baseline.md`](docs/reports/01-baseline.md) with the bandwidth explanation (`learning/01_inference/kv_cache_math.py`)
-- [ ] Sanitized Week 1 results in `experiments/raw/`
+- [x] [Sanitized Week 1 baseline results](experiments/raw/week1-baseline/)
 
-## Week 2 milestone (Dec 7 – Dec 13, 2026, finishing Dec 14+)
+## Week 2 milestone (Dec 7 – Dec 13, 2026; GPU runs Dec 14)
 
 Gate: **two real TP=1 vLLM replicas on separate GPUs behind the gateway, routed
 by round robin and least-request, with routing state checked against the
@@ -35,8 +35,9 @@ comparison.** No speedup is required.
 - [x] Reservations released exactly once on every request outcome (`Picker.release`)
 - [x] Active health checks with a failure threshold; `/readyz`, `/debug/workers`
 - [x] Multi-worker CLI (`--worker`, `--policy`); verify-skill features for routing and health
-- [ ] Slurm jobs: two placed replicas, routing samplers, failure drills (scripts ready; bring-up not yet run)
-- [ ] [`docs/reports/02-distributed.md`](docs/reports/02-distributed.md): predictions (written), one vs. two replicas, RR vs. LR, drills
+- [x] Slurm jobs: two TP=1 replicas on distinct GPUs, routing samples, and real failure drills
+- [x] [Report 02](docs/reports/02-distributed.md): measured one-versus-two replica and routing-policy comparisons, direct-versus-gateway overhead, and failure evidence
+- [x] Sanitized raw evidence for the [replica sweep](experiments/raw/week2-replicas/), [policy and failure drills](experiments/raw/week2-drills/), and [gateway overhead](experiments/raw/week2-overhead/)
 
 ## Architecture boundary
 
@@ -65,14 +66,14 @@ internal cache hashes. It only sees requests, response bytes, timings and
 | Item | Status (as of Dec 14, 2026) |
 |---|---|
 | GPU allocation, single GPU | ✅ RTX PRO 6000 Blackwell Max-Q, ~95 GiB visible, CC 12.0, driver 595.84 (CUDA 13.2) |
-| Two GPUs, same node | ✅ Dec 1: PCIe (PHB) with peer access; NCCL all_reduce passes with socket transport. A fresh two-GPU allocation for Week 2 is not yet confirmed |
+| Two GPUs, same node | ✅ Dec 1: PCIe (PHB) with peer access; NCCL all_reduce passes with socket transport. Week 2 verified separate placement on a fresh two-GPU allocation |
 | vLLM environment | ✅ Python 3.12.16, vLLM 0.34.0, PyTorch 2.14.0+cu130 |
 | HTTP streaming, Qwen3-8B | ✅ 3 sequential streams; not yet a controlled baseline |
 | KV handoff between two workers (NIXL) | ✅ one transfer on an A6000 pair (functional check only) |
 | Known workarounds | Triton attention + native sampler (FlashInfer JIT fails); NCCL socket transport |
 | Controlled single-GPU baseline | ✅ Dec 13: [Report 01](docs/reports/01-baseline.md) (one run per point, prefix cache on) |
-| Gateway on cluster | ⏳ script ready, not yet run: `deploy/slurm/gateway-overhead.sbatch` |
-| Two replicas on cluster | ⏳ scripts ready, not yet run: `week2-replicas.sbatch` (start with `BRINGUP_ONLY=1`), `week2-drills.sbatch` |
+| Gateway on cluster | ✅ Dec 14: three validated direct-versus-gateway pairs |
+| Two replicas on cluster | ✅ Dec 14: real RR and least-request routing, cancellation, kill/restart, and benchmark matrix |
 | Local dev (Mac) | Python ≥ 3.11 and [uv](https://docs.astral.sh/uv/); `uv sync` (no Go needed) |
 
 Details and failed attempts: [`docs/notes/environment.md`](docs/notes/environment.md).

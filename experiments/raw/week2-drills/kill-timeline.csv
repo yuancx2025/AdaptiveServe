@@ -1,0 +1,8 @@
+seconds_from_kill,event,worker
+0,replica_kill,replica-b
+0.440,gpu_freed,replica-b
+3.287,health_down,replica-b
+43.434,kill_load_ended,
+43.539,replica_restart,replica-b
+83.397,health_up,replica-b
+83.659,direct_health_check_passed,replica-b

@@ -1,0 +1,17 @@
+cell,worker,samples,peak_running,p95_waiting,peak_waiting,median_abs_gateway_vs_engine,peak_kv_fraction
+H1_rr_r1,replica-a,64,16,4,6,0,0.0560187
+H1_rr_r1,replica-b,64,16,0,1,0,0.0530177
+H1_lr_r1,replica-a,62,16,0,1,0,0.0536846
+H1_lr_r1,replica-b,62,16,0,1,0,0.0546849
+H1_lr_r2,replica-a,63,16,0,1,0,0.0553518
+H1_lr_r2,replica-b,63,16,0,1,0,0.054018
+H1_rr_r2,replica-a,64,16,1,2,0,0.0543515
+H1_rr_r2,replica-b,64,16,3,5,0,0.0543515
+H2_rr_r1,replica-a,107,16,0,0,0,0.0533511
+H2_rr_r1,replica-b,107,8,16,20,0,0.0266756
+H2_lr_r1,replica-a,91,16,0,1,0,0.0533511
+H2_lr_r1,replica-b,91,8,9,13,0,0.0266756
+H2_lr_r2,replica-a,83,16,0,2,0,0.0533511
+H2_lr_r2,replica-b,83,8,9,11,0,0.0266756
+H2_rr_r2,replica-a,109,16,0,4,0,0.0533511
+H2_rr_r2,replica-b,109,8,18,20,0,0.0266756
