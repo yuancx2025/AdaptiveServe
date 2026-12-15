@@ -1,0 +1,8 @@
+vllm-metrics-start.txt:vllm:prefix_cache_queries_total{engine="0",model_name="Qwen/Qwen3-8B"} 0.0
+vllm-metrics-start.txt:vllm:prefix_cache_queries_created{engine="0",model_name="Qwen/Qwen3-8B"} 1.7972888061978538e+09
+vllm-metrics-start.txt:vllm:prefix_cache_hits_total{engine="0",model_name="Qwen/Qwen3-8B"} 0.0
+vllm-metrics-start.txt:vllm:prefix_cache_hits_created{engine="0",model_name="Qwen/Qwen3-8B"} 1.7972888061978645e+09
+vllm-metrics-end.txt:vllm:prefix_cache_queries_total{engine="0",model_name="Qwen/Qwen3-8B"} 0.0
+vllm-metrics-end.txt:vllm:prefix_cache_queries_created{engine="0",model_name="Qwen/Qwen3-8B"} 1.7972888061978538e+09
+vllm-metrics-end.txt:vllm:prefix_cache_hits_total{engine="0",model_name="Qwen/Qwen3-8B"} 0.0
+vllm-metrics-end.txt:vllm:prefix_cache_hits_created{engine="0",model_name="Qwen/Qwen3-8B"} 1.7972888061978645e+09

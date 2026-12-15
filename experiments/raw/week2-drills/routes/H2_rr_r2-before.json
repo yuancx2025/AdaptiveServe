@@ -1,0 +1,31 @@
+{
+  "policy": "round-robin",
+  "workers": [
+    {
+      "id": "replica-a",
+      "url": "http://127.0.0.1:24931",
+      "health": "up",
+      "in_flight": 0,
+      "consecutive_failures": 0,
+      "transitions": 1,
+      "last_probe_at": 1797291268.3846219,
+      "last_transition_at": 1797291242.3452551,
+      "outcomes": {
+        "ok": 5
+      }
+    },
+    {
+      "id": "replica-b",
+      "url": "http://127.0.0.1:24932",
+      "health": "up",
+      "in_flight": 0,
+      "consecutive_failures": 0,
+      "transitions": 1,
+      "last_probe_at": 1797291268.384156,
+      "last_transition_at": 1797291242.3455713,
+      "outcomes": {
+        "ok": 5
+      }
+    }
+  ]
+}
