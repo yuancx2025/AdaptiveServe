@@ -7,6 +7,15 @@
     "replica-a": 0,
     "replica-b": 0
   },
-  "least_request_busy_routes": ["replica-a", "replica-b", "replica-b"],
-  "recovery_routes": ["replica-b", "replica-a", "replica-b", "replica-a"]
+  "least_request_busy_routes": [
+    "replica-a",
+    "replica-b",
+    "replica-b"
+  ],
+  "recovery_routes": [
+    "replica-b",
+    "replica-a",
+    "replica-b",
+    "replica-a"
+  ]
 }

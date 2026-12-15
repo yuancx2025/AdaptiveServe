@@ -22,7 +22,7 @@ explanation of the decode bandwidth bound.**
 - [x] Slurm scripts for the baseline and for measuring gateway overhead
 - [x] Run `deploy/slurm/week1-baseline.sbatch`: TTFT vs. prompt length, memory, concurrency sweep (Dec 13)
 - [x] [`docs/reports/01-baseline.md`](docs/reports/01-baseline.md) with the bandwidth explanation (`learning/01_inference/kv_cache_math.py`)
-- [ ] Sanitized Week 1 results in `experiments/raw/`
+- [x] [Sanitized Week 1 baseline results](experiments/raw/week1-baseline/)
 
 ## Week 2 milestone (Dec 7 – Dec 13, 2026; GPU runs Dec 14)
 
@@ -37,7 +37,7 @@ comparison.** No speedup is required.
 - [x] Multi-worker CLI (`--worker`, `--policy`); verify-skill features for routing and health
 - [x] Slurm jobs: two TP=1 replicas on distinct GPUs, routing samples, and real failure drills
 - [x] [Report 02](docs/reports/02-distributed.md): measured one-versus-two replica and routing-policy comparisons, direct-versus-gateway overhead, and failure evidence
-- [ ] Sanitized raw evidence for the Week 2 runs in `experiments/raw/` (per-cell summaries only so far)
+- [x] Sanitized raw evidence for the [replica sweep](experiments/raw/week2-replicas/), [policy and failure drills](experiments/raw/week2-drills/), and [gateway overhead](experiments/raw/week2-overhead/)
 
 ## Architecture boundary
 

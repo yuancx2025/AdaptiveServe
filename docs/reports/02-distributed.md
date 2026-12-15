@@ -3,7 +3,7 @@
 **Predictions recorded on December 14, 2026, before any two-GPU run.**
 The results were measured the same day. [Predictions vs.
 measured](#predictions-vs-measured) compares the two, and [v0.2
-acceptance](#v02-acceptance) lists what is still open.
+acceptance](#v02-acceptance) records the evidence checks.
 
 Two questions:
 
@@ -204,9 +204,8 @@ waiting at p95 across all three rounds. At 64 clients the single engine's
 p95 queue was 48 requests. Each of the two engines had a p95 queue of 16
 to 24 requests. Median absolute disagreement between gateway reservations
 and the sum of engine running and waiting counts was zero in the recorded
-windows. Only that median is committed for each cell. The largest
-disagreement is in each run's `route-samples.csv` and has not been
-summarized.
+windows. The workload summary reports that median. The individual samples
+are in the committed `route-samples.csv`.
 
 At concurrency 32 on identical replicas, least-request delivered 1,520.56
 output tokens/s against round robin's 1,577.21. Least-request was lower by
@@ -262,13 +261,10 @@ of decoding left when the client left. The running gauge therefore shows
 the engine dropped it.
 
 The predicted abort record did not appear. The abort counter the job read
-stayed at zero, and the vLLM log had no abort line for that request. The
-job saved both replicas' `/metrics` before the drill and again 5 s after
-the disconnect. The change in replica-a's `vllm:generation_tokens_total`
-between those two files would settle it without the counter. About 120
-tokens (2 s at 62 tokens/s) means decoding stopped at the disconnect. More
-than 400 means it continued through the 5 s wait. That comparison has not
-been made yet. The files are in the cluster run directory.
+stayed at zero, and the vLLM log had no abort line for that request. The saved replica-a metrics show that `vllm:generation_tokens_total` rose
+from 78 to 200 across the two-second stream and the five-second wait.
+That delta of 122 tokens matches generation during the stream at about
+62 tokens/s and corroborates the running gauge.
 
 [Sanitized cancellation evidence](../../experiments/raw/week2-drills/cancellation-gauges.csv)
 
@@ -308,26 +304,23 @@ Round robin sent 320. On the eight-slot replica B, p95 waiting fell from
 16–18 requests to nine. The queueing gain came with a slightly higher
 p95 TPOT. In both H1 and H2, median absolute disagreement between gateway
 reservations and running plus waiting requests was zero in the one-second
-samples for each worker and run. As in the replica sweep, only the median
-is committed. Within a sample the sampler reads the gateway first and then
-each engine, so brief differences are expected.
+samples for each worker and run. Within a sample the sampler reads the
+gateway first and then each engine, so brief differences are expected.
 
 [Sanitized policy measurements and workload samples](../../experiments/raw/week2-drills/)
 
 ### Predictions vs. measured
 
-Measured values are medians across rounds, from the sections above. The
-predicted TTFTs were medians (p50), but the committed summaries hold only
-p95. A p95 is an upper bound for the median, so those rows can show only
-that the measurement does not contradict the prediction.
+Measured values are medians across rounds. The TTFT predictions use p50
+and are compared with p50 from the full benchmark summaries.
 
 | Prediction | Predicted | Measured | Held |
 | --- | --- | --- | --- |
 | B / A below the cap (c = 1, 8, 16) | 1.0, 1.03, 1.06 | 1.00, 1.06, 1.12 | Yes; gain slightly larger |
 | B / A above the cap (c = 32, 64) | 2.0, 2.0 | 1.99, 1.99 | Yes |
 | One replica at c ≥ 16 | about 870 tok/s | 789–793 tok/s | No, about 9% lower |
-| A TTFT at c = 32, 64 | p50 ≈ 2.5 s, ≈ 7 s | p95 3.07 s, 8.31 s | Not contradicted |
-| B TTFT at c = 32, 64 | p50 ≈ 0.1–0.25 s, ≈ 2.5 s | p95 0.48 s, 3.19 s | Not contradicted |
+| A TTFT at c = 32, 64 | p50 ≈ 2.5 s, ≈ 7 s | p50 3.04 s, 8.21 s | Higher than predicted |
+| B TTFT at c = 32, 64 | p50 ≈ 0.1–0.25 s, ≈ 2.5 s | p50 0.27 s, 3.03 s | Higher than predicted |
 | C vs. B at c = 32 | Equal within run-to-run spread | LR 2.9–3.7% lower in every round | No |
 | H1 | LR has lower p95 TTFT; throughput within 10% | 322 vs. 583 ms; LR +2.7% | Yes |
 | H2 throughput | RR ≈ 950, LR ≈ 1,350 tok/s; LR ≈ 1.4× | RR 858, LR 1,152 tok/s; 1.34× | Ratio roughly; levels 10–15% lower |
@@ -356,7 +349,7 @@ this offset: round robin landed 10% below its prediction and least-request
 
 ### v0.2 acceptance
 
-Not yet closed. The Week 2 runs passed on December 14:
+Passed. The Week 2 runs completed on December 14.
 
 - Placement and direct completions proved two separate TP=1 GPUs.
 - Round robin alternated, and least-request chose the idle engine under
@@ -367,13 +360,14 @@ Not yet closed. The Week 2 runs passed on December 14:
 - All 47 planned performance cells passed strict validation across the
   replica, policy-stress, and overhead jobs.
 
-Two items remain before the milestone closes:
+The [Week 1 baseline](../../experiments/raw/week1-baseline/) and all three
+sanitized Week 2 runs are committed. The route snapshots and benchmark JSON
+support rerunning the validity checks from the repository. Reproduce the
+seven derived summaries with:
 
-- The sanitized Week 1 results are not yet in `experiments/raw/`. Gate 2
-  requires them.
-- The raw evidence behind the committed summaries is not yet committed (see
-  [Limitations](#limitations)). Until it is, the routing-validity checks
-  cannot be rerun from the repository.
+```bash
+python benchmarks/week2_evidence.py experiments/raw
+```
 
 Early drill launchers stopped at the help-text preflight before measuring
 workloads. The successful retry pinned the corrected script, which leaves
@@ -383,13 +377,12 @@ steady-state performance comparisons.
 
 ## Limitations
 
-- **Evidence in the repository.** The committed files are sanitized
-  manifests and per-cell summaries. Seven of them come from a script that
-  is not in the repository: both `engine-workload.csv` files,
-  `gateway-cpu-summary.csv`, `cancellation-gauges.csv`, `cancellation.json`,
-  `kill-timeline.csv` and `kill-outcomes.json`. Their inputs (result JSON,
-  route snapshots, 1 Hz samples, events, GPU telemetry and metrics scrapes)
-  remain in the cluster run directories.
+- **Evidence in the repository.** The run folders include result JSON,
+  route snapshots, 1 Hz samples, events, GPU telemetry and metrics scrapes.
+  The [summary generator](../../benchmarks/week2_evidence.py) recreates both
+  engine-workload CSVs, the gateway CPU summary, and the four cancellation
+  and kill/restart files. Gateway drill events are an allowlisted export.
+  Raw server and Slurm logs remain private on the cluster.
 - **GPU clocks and power.** `gpu.csv` recorded power draw and, where
   `nvidia-smi` supports them, SM clocks and clock-event reasons. None of it
   was analyzed. A clock or power
@@ -398,7 +391,7 @@ steady-state performance comparisons.
   closely matched.
 - **Statistics.** A, B and C ran three rounds, H1 and H2 two, and each drill
   once. Each p95 comes from 20 × concurrency requests, so only 20 at
-  concurrency 1. The committed summaries have p95 latencies only, not p50.
+  concurrency 1. The committed summaries include p50 and p95 latencies.
 - **Gateway overhead.** The direct-versus-gateway pairs ran at 4 requests/s,
   far below capacity. Near saturation, the only evidence is the gateway's
   CPU use at concurrency 64.
