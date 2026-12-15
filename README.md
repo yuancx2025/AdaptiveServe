@@ -39,6 +39,17 @@ comparison.** No speedup is required.
 - [x] [Report 02](docs/reports/02-distributed.md): measured one-versus-two replica and routing-policy comparisons, direct-versus-gateway overhead, and failure evidence
 - [x] Sanitized raw evidence for the [replica sweep](experiments/raw/week2-replicas/), [policy and failure drills](experiments/raw/week2-drills/), and [gateway overhead](experiments/raw/week2-overhead/)
 
+## Week 3 milestone (Dec 14 – Dec 20, 2026)
+
+Gate: **approximate prefix-aware routing on two real replicas, with the
+gateway's predicted cache hits checked against what vLLM counts, and
+least-request compared with prefix-aware routing on three workloads.** No
+speedup is required. [Plan](docs/plans/week3-prefix-routing.md).
+
+- [x] Worker slots freed before the client sees the end of a response ([0005](docs/decisions/0005-routing-state.md))
+- [ ] Least-request vs. round robin re-run on two GPUs with that fix
+- [ ] Uncached prefill cost measured on one GPU
+
 ## Architecture boundary
 
 ```
