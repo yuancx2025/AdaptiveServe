@@ -49,16 +49,22 @@ class Worker:
 
 @dataclass(frozen=True)
 class Selection:
-    """The worker and its tracked load immediately before reserving this request."""
+    """The worker a Picker chose and what it knew when choosing. All but the
+    worker go to the request log."""
 
     worker: Worker
-    in_flight_at_selection: int | None = None
+    in_flight_at_selection: int | None = None  # its load just before reserving this request
+    # Set by a picker with a prefix index. prompt_bytes is 0 for a request
+    # whose prompt the index cannot read.
+    prompt_bytes: int | None = None
+    prefix_matched_bytes: int | None = None
+    route_reason: str | None = None
 
 
 class Picker(Protocol):
     """Chooses a worker for a request: StaticPicker, or gateway.router.Router
-    (round-robin, least-request); Week 3 adds prefix-aware routing, which is
-    why the already-read body is passed in. All methods run on the event
+    (round-robin, least-request, prefix-aware). Prefix-aware routing is why
+    the already-read body is passed in. All methods run on the event
     loop, so they must be fast and must not block or await.
 
     pick() returns the selection, or None if no worker is available. A picker that tracks load
@@ -136,7 +142,7 @@ class RequestState:
     # sees a stream cut off mid-body, without its final `data: [DONE]`.
     truncated: bool = False
     err: BaseException | None = None
-    in_flight_at_selection: int | None = None
+    selection: Selection | None = None
     routing_duration_ms: float | None = None
     slot_held: bool = False  # picked a worker whose slot is not released yet
 
@@ -303,7 +309,7 @@ class Proxy:
             return
         rs.worker = worker = selection.worker
         rs.slot_held = True
-        rs.in_flight_at_selection = selection.in_flight_at_selection
+        rs.selection = selection
         if self.hooks.worker_picked:
             self.hooks.worker_picked(rs)
 
@@ -467,8 +473,10 @@ class Proxy:
             fields["policy"] = self.policy
         if rs.worker is not None:
             fields["worker"] = rs.worker.id
-        if rs.in_flight_at_selection is not None:
-            fields["in_flight_at_selection"] = rs.in_flight_at_selection
+        if rs.selection is not None:
+            for name in ("in_flight_at_selection", "prompt_bytes", "prefix_matched_bytes", "route_reason"):
+                if (value := getattr(rs.selection, name)) is not None:
+                    fields[name] = value
         if rs.routing_duration_ms is not None:
             fields["routing_duration_ms"] = rs.routing_duration_ms
         if rs.first_byte_at is not None:

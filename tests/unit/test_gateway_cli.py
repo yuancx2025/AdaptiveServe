@@ -49,3 +49,21 @@ def test_worker_base_path_is_preserved() -> None:
     worker = parse_worker("replica-a=https://[::1]:8000/engine%20path/")
     assert worker.id == "replica-a"
     assert worker.url.raw_path == b"/engine%20path/"
+
+
+@pytest.mark.parametrize(
+    ("args", "problem"),
+    [
+        (["--worker", "a=http://127.0.0.1:1", "--policy", "prefix-aware"], "needs --prefix-index-bytes"),
+        (["--worker", "a=http://127.0.0.1:1", "--prefix-index-bytes", "10"], "capacity must be at least"),
+        (["--upstream", "http://127.0.0.1:1", "--prefix-index-bytes", "4096"], "needs --worker"),
+        (["--prefix-index-bytes", "4096"], "needs --worker"),
+        (["--worker", "a=http://127.0.0.1:1", "--affinity-load-gap", "0"], "must be at least 1"),
+    ],
+)
+def test_bad_prefix_settings_exit_before_listening(monkeypatch, capsys, args, problem) -> None:
+    monkeypatch.setattr(sys, "argv", ["gateway", *args])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2
+    assert problem in capsys.readouterr().err

@@ -5,7 +5,7 @@
 #
 #   .claude/skills/verify/scripts/verify.sh launch            # prints RUN_DIR
 #   .claude/skills/verify/scripts/verify.sh doctor  RUN_DIR
-#   source RUN_DIR/state.env                                   # MOCK, MOCK_B, GW, GW_DEAD, GW_FLEET urls
+#   source RUN_DIR/state.env                                   # MOCK, MOCK_B, GW, GW_DEAD, GW_FLEET, GW_PREFIX urls
 #   .claude/skills/verify/scripts/verify.sh metrics RUN_DIR [a|b]   # mockworker counters and queue gauges (default a)
 #   .claude/skills/verify/scripts/verify.sh stop-mock  RUN_DIR a|b  # stop one mockworker
 #   .claude/skills/verify/scripts/verify.sh start-mock RUN_DIR a|b  # start it again on the same port
@@ -17,6 +17,8 @@
 #   $GW                static gateway -> mock A (worker-0)
 #   $GW_DEAD           static gateway -> a port nothing listens on (worker-dead)
 #   $GW_FLEET          routed gateway -> mock-a and mock-b, least-request, health checks every 200ms
+#   $GW_PREFIX         the same with prefix-aware routing and a load gap of 3
+# Both mocks have a 200-block prefix cache and need 5ms of TTFT per uncached block.
 #
 # Launch tunables (env): VERIFY_IDLE_TIMEOUT (default 1s), VERIFY_REQUEST_TIMEOUT (default 4s),
 # VERIFY_TTFT (default 50ms), VERIFY_ITL (default 10ms).
@@ -65,7 +67,7 @@ start_mock() {
     port=$MOCK_B_PORT; ttft=$MOCK_B_TTFT; itl=$MOCK_B_ITL; log=mock-b.log
   fi
   nohup "$PYTHON" -m mockworker --listen "127.0.0.1:$port" --ttft "$ttft" --itl "$itl" \
-    >/dev/null 2>>"$RUN_DIR/$log" &
+    --cache-blocks 200 --prefill-per-block 5ms >/dev/null 2>>"$RUN_DIR/$log" &
   echo $!
 }
 
@@ -87,8 +89,9 @@ cmd_launch() {
   mkdir -p "$RUN_DIR"
 
   MOCK_PORT=$(free_port); MOCK_B_PORT=$(free_port)
-  local gw_port dead_port gw_dead_port gw_fleet_port
+  local gw_port dead_port gw_dead_port gw_fleet_port gw_prefix_port
   gw_port=$(free_port); dead_port=$(free_port); gw_dead_port=$(free_port); gw_fleet_port=$(free_port)
+  gw_prefix_port=$(free_port)
   local idle=${VERIFY_IDLE_TIMEOUT:-1s} req=${VERIFY_REQUEST_TIMEOUT:-4s}
   MOCK_TTFT=${VERIFY_TTFT:-50ms}; MOCK_ITL=${VERIFY_ITL:-10ms}
   MOCK_B_TTFT=100ms; MOCK_B_ITL=30ms
@@ -108,6 +111,12 @@ cmd_launch() {
     --policy least-request --health-interval 200ms --health-timeout 200ms --health-fail-threshold 2 \
     --idle-timeout "$idle" --request-timeout "$req" >/dev/null 2>"$RUN_DIR/gateway-fleet.log" &
   local gw_fleet_pid=$!
+  nohup "$PYTHON" -m gateway --listen "127.0.0.1:$gw_prefix_port" \
+    --worker "mock-a=http://127.0.0.1:$MOCK_PORT" --worker "mock-b=http://127.0.0.1:$MOCK_B_PORT" \
+    --policy prefix-aware --prefix-index-bytes 51200 --affinity-load-gap 3 \
+    --health-interval 200ms --health-timeout 200ms --health-fail-threshold 2 \
+    --idle-timeout "$idle" --request-timeout "$req" >/dev/null 2>"$RUN_DIR/gateway-prefix.log" &
+  local gw_prefix_pid=$!
 
   cat >"$RUN_DIR/state.env" <<EOF
 RUN_DIR="$RUN_DIR"
@@ -117,16 +126,19 @@ MOCK_B="http://127.0.0.1:$MOCK_B_PORT"
 GW="http://127.0.0.1:$gw_port"
 GW_DEAD="http://127.0.0.1:$gw_dead_port"
 GW_FLEET="http://127.0.0.1:$gw_fleet_port"
+GW_PREFIX="http://127.0.0.1:$gw_prefix_port"
 MOCK_PORT="$MOCK_PORT"
 MOCK_B_PORT="$MOCK_B_PORT"
 GW_PORT="$gw_port"
 GW_DEAD_PORT="$gw_dead_port"
 GW_FLEET_PORT="$gw_fleet_port"
+GW_PREFIX_PORT="$gw_prefix_port"
 MOCK_PID="$mock_pid"
 MOCK_B_PID="$mock_b_pid"
 GW_PID="$gw_pid"
 GW_DEAD_PID="$gw_dead_pid"
 GW_FLEET_PID="$gw_fleet_pid"
+GW_PREFIX_PID="$gw_prefix_pid"
 MOCK_TTFT="$MOCK_TTFT"
 MOCK_ITL="$MOCK_ITL"
 MOCK_B_TTFT="$MOCK_B_TTFT"
@@ -142,6 +154,7 @@ EOF
   wait_ready "http://127.0.0.1:$gw_dead_port/healthz" gateway-dead
   # /readyz: at least one worker passed a health probe.
   wait_ready "http://127.0.0.1:$gw_fleet_port/readyz" gateway-fleet
+  wait_ready "http://127.0.0.1:$gw_prefix_port/readyz" gateway-prefix
   echo "$RUN_DIR"
 }
 
@@ -150,7 +163,7 @@ cmd_doctor() {
   local ok=1
   check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; ok=0; fi; }
   local name pid port
-  for name in MOCK MOCK_B GW GW_DEAD GW_FLEET; do
+  for name in MOCK MOCK_B GW GW_DEAD GW_FLEET GW_PREFIX; do
     pid=${name}_PID; port=${name}_PORT
     check "$name pid ${!pid} alive" "kill -0 ${!pid} 2>/dev/null"
     check "port ${!port} owned by $name" "lsof -nP -iTCP:${!port} -sTCP:LISTEN -t 2>/dev/null | grep -qx ${!pid}"
@@ -160,6 +173,8 @@ cmd_doctor() {
   check "gateway /healthz 200" "curl -fsS $GW/healthz >/dev/null"
   check "gateway-fleet: both workers up" \
     "[[ \$(curl -fsS $GW_FLEET/debug/workers | grep -o '\"health\": \"up\"' | wc -l) -eq 2 ]]"
+  check "gateway-prefix: both workers up" \
+    "[[ \$(curl -fsS $GW_PREFIX/debug/workers | grep -o '\"health\": \"up\"' | wc -l) -eq 2 ]]"
   echo "info rev=$GIT_REV idle_timeout=$IDLE_TIMEOUT request_timeout=$REQUEST_TIMEOUT run_dir=$RUN_DIR"
   [[ $ok == 1 ]] || die "doctor failed: relaunch instead of driving this instance"
 }
@@ -168,7 +183,7 @@ mock_url() { if [[ ${1:-a} == b ]]; then echo "$MOCK_B"; else echo "$MOCK"; fi; 
 
 cmd_metrics() {
   load_state "${1:-}"
-  curl -fsS "$(mock_url "${2:-a}")/metrics" | grep -E '^(mock_requests_total|vllm:num_requests_)'
+  curl -fsS "$(mock_url "${2:-a}")/metrics" | grep -E '^(mock_requests_total|vllm:num_requests_|vllm:prefix_cache_)'
 }
 
 which_mock() {
@@ -200,7 +215,7 @@ cmd_start_mock() {
 
 cmd_cleanup() {
   load_state "${1:-}"
-  local pids=("$GW_PID" "$GW_DEAD_PID" "$GW_FLEET_PID" "$MOCK_PID" "$MOCK_B_PID")
+  local pids=("$GW_PID" "$GW_DEAD_PID" "$GW_FLEET_PID" "$GW_PREFIX_PID" "$MOCK_PID" "$MOCK_B_PID")
   for pid in "${pids[@]}"; do [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true; done
   for pid in "${pids[@]}"; do stop_pid "$pid"; done
   echo "stopped pids ${pids[*]}; evidence kept in $RUN_DIR"

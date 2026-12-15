@@ -94,6 +94,12 @@ features unless asked.
   never reset in-flight counts. Registry state is only touched on the event
   loop, never from threads (tests read it through `/debug/workers`).
 
+- **Prefix index** (`gateway/kvindex.py`, ADR 0006). Same ownership as the
+  registry: event loop only, no `await`. `Picker.pick()` records the prompt in
+  the index before it reserves, and the reservation stays last. Reading a
+  prompt never raises and is bounded in size. Never log prompt text or block
+  keys.
+
 ## Data and privacy rules
 
 - `runs/` is raw, private and gitignored. Only `benchmarks/sanitize.py` output

@@ -6,11 +6,15 @@ One worker, static routing, no health checks:
 Several workers, health-checked, routed by a policy:
   python -m gateway --listen 127.0.0.1:8080 --policy least-request \\
       --worker gpu-a=http://127.0.0.1:8001 --worker gpu-b=http://127.0.0.1:8002
+
+The same, following each worker's prefix cache (192,000 tokens of KV cache):
+  python -m gateway --policy prefix-aware --prefix-index-bytes 768000 --worker ... --worker ...
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import logging
 import re
 
@@ -20,9 +24,10 @@ import uvicorn
 from gateway.app import build_app
 from gateway.cli import configure_logging, parse_duration, split_listen
 from gateway.health import HealthMonitor
+from gateway.kvindex import PrefixIndex
 from gateway.proxy import Config, Picker, Proxy, StaticPicker, Worker
 from gateway.registry import Registry
-from gateway.router import POLICIES, Router
+from gateway.router import NEEDS_INDEX, POLICIES, Affinity, Router
 
 DEFAULT_UPSTREAM = "http://127.0.0.1:8000"
 
@@ -79,6 +84,29 @@ def main() -> None:
         help="a worker to route to (repeat for each); enables --policy and health checks",
     )
     ap.add_argument("--policy", choices=list(POLICIES), default="least-request", help="how to pick a --worker")
+    ap.add_argument(
+        "--prefix-index-bytes",
+        type=int,
+        default=0,
+        metavar="N",
+        help="track which prompts each --worker probably has cached, up to N bytes of prompt per worker:\n"
+        "its KV cache size in tokens, times about 4 (0 = off; prefix policies need it)",
+    )
+    affinity = Affinity()
+    ap.add_argument(
+        "--affinity-load-gap",
+        type=int,
+        default=affinity.load_gap,
+        metavar="N",
+        help="prefix-aware: go elsewhere when the matching worker has N more requests in flight",
+    )
+    ap.add_argument(
+        "--affinity-min-match-bytes",
+        type=int,
+        default=affinity.min_match_bytes,
+        metavar="N",
+        help="prefix policies: ignore shared prefixes shorter than this",
+    )
     duration = {"type": parse_duration}
     ap.add_argument("--health-interval", **duration, default=2.0, help="pause after a health probe round")
     ap.add_argument("--health-timeout", **duration, default=1.0, help="deadline for one health probe")
@@ -99,26 +127,38 @@ def main() -> None:
         ap.error("use either --upstream or --worker, not both")
     if args.health_interval <= 0 or args.health_timeout <= 0:
         ap.error("--health-interval and --health-timeout must be positive")
+    if args.prefix_index_bytes and not args.worker:
+        ap.error("--prefix-index-bytes needs --worker")
+    if args.policy in NEEDS_INDEX and not args.prefix_index_bytes:
+        ap.error(f"--policy {args.policy} needs --prefix-index-bytes (a replica's KV cache size in tokens, times 4)")
 
-    configure_logging("gateway")
-    log = logging.getLogger("gateway")
     router: Router | None = None
     monitor: HealthMonitor | None = None
     picker: Picker
     if args.worker:
         try:
             registry = Registry(args.worker, fail_threshold=args.health_fail_threshold)
+            index = None
+            if args.prefix_index_bytes:
+                index = PrefixIndex([w.id for w in args.worker], args.prefix_index_bytes)
+            affinity = Affinity(args.affinity_load_gap, args.affinity_min_match_bytes)
+            router = Router(registry, args.policy, index, affinity)
         except ValueError as e:
             ap.error(str(e))
-        router = Router(registry, args.policy)
         monitor = HealthMonitor(registry, interval=args.health_interval, timeout=args.health_timeout)
         picker = router
         routing = {"policy": router.name, "workers": {w.id: str(w.url) for w in args.worker}}
+        if index is not None:
+            routing["prefix_index_bytes"] = args.prefix_index_bytes
+        if args.policy in NEEDS_INDEX:
+            routing["affinity"] = dataclasses.asdict(affinity)
     else:
         upstream = args.upstream or httpx.URL(DEFAULT_UPSTREAM)
         picker = StaticPicker(Worker(args.worker_id, upstream))
         routing = {"policy": "static", "upstream": str(upstream)}
 
+    configure_logging("gateway")
+    log = logging.getLogger("gateway")
     cfg.request_timeout = args.request_timeout
     cfg.idle_timeout = args.idle_timeout
     cfg.write_timeout = args.write_timeout
