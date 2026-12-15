@@ -55,7 +55,7 @@ BG_PIDS+=($GW_PID)
 wait_health "$GW/healthz" 30
 start_proc_sampler "$GW_PID" gateway-cpu.csv
 
-write_manifest --experiment gateway-overhead --param rate="$RATE" --param prompts="$PROMPTS" --param seed="$SEED" \
+write_manifest --experiment gateway-overhead --param rate="$RATE" --param num_prompts="$PROMPTS" --param seed="$SEED" \
   --param gateway_cmd="$GATEWAY_CMD" --gateway-python "$GATEWAY_VERSIONS_FROM"
 
 printf 'name,num_prompts\n' >expected-results.csv
