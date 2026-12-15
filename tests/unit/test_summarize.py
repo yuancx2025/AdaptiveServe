@@ -148,3 +148,49 @@ def test_planned_runs_reject_missing_cells_snapshots_and_bad_totals(tmp_path: Pa
     assert "INCOMPLETE: missing_routes: no route snapshots" in r.stderr
     assert "INCOMPLETE: wrong_count: expected 20 completions, got 18" in r.stderr
     assert "INCOMPLETE: wrong_count: gateway recorded fewer than 20 routed requests" in r.stderr
+
+
+# --- Predicted and counted cache hits (Week 3)
+
+
+def cached_worker(wid: str, prompt: int, matched: int, queried: int, hit: int, **reasons: int) -> dict:
+    return {
+        **worker(wid, ok=prompt // 100),
+        "prefix": {"prompt_bytes": prompt, "matched_bytes": matched, "indexed_blocks": 1, "reasons": reasons},
+        "engine_cache": {"query_tokens": queried, "hit_tokens": hit},
+    }
+
+
+def cache_run(tmp_path: Path, hit: int) -> tuple[dict[str, str], str]:
+    """One run on worker a (worker b idle) in which the gateway predicted an
+    80% share of cached prompt. Returns the summary row and the warnings."""
+    results = write_runs(tmp_path / "results", P2_r1=COMPLETE)
+    routes = write_routes(
+        tmp_path,
+        "P2_r1",
+        [cached_worker("a", 500, 100, 90, 10, load=1), cached_worker("b", 0, 0, 7, 0)],
+        [cached_worker("a", 2500, 1700, 590, 10 + hit, load=3, affinity=18), cached_worker("b", 0, 0, 7, 0)],
+    )
+    r = summarize(results, "--routes", str(routes))
+    assert r.returncode == 0, r.stderr
+    return next(csv.DictReader(io.StringIO(r.stdout))), r.stderr
+
+
+def test_cache_shares_cover_only_the_run(tmp_path: Path) -> None:
+    row, err = cache_run(tmp_path, hit=390)
+    assert (row["predicted_hit_a"], row["counted_hit_a"]) == ("0.8", "0.78")
+    assert (row["reason_affinity"], row["reason_load"]) == ("18", "2")
+    assert "predicted_hit_b" not in row, "b served nothing"
+    assert err == ""
+
+
+def test_a_wrong_cache_prediction_warns_but_keeps_the_run(tmp_path: Path) -> None:
+    _, err = cache_run(tmp_path, hit=300)
+    assert "warning: P2_r1: a: predicted 80.0% cached, vLLM counted 60.0%" in err
+
+
+def test_no_cache_columns_without_an_index(tmp_path: Path) -> None:
+    results = write_runs(tmp_path / "results", B_c8_r1=COMPLETE)
+    routes = write_routes(tmp_path, "B_c8_r1", [worker("a", ok=5)], [worker("a", ok=25)])
+    r = summarize(results, "--routes", str(routes))
+    assert "hit" not in r.stdout and "reason" not in r.stdout

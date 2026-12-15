@@ -16,7 +16,9 @@ requests in transit between the two. Ticks while the gateway is down (it
 restarts between conditions) write nothing; a worker whose /metrics does not
 answer gets empty engine columns.
 
-`snapshot` exits 0 when no worker has a request in flight, 3 when it wrote a
+`snapshot` adds each engine's prefix-cache token counters to what the gateway
+says about that worker, so the gateway's predicted hits and vLLM's counted hits
+for a run come from the same two files. It exits 0 when no worker has a request in flight, 3 when it wrote a
 snapshot with requests still in flight after waiting, and 1 when the gateway
 did not answer (no file written). summarize.py --routes reads the snapshots.
 """
@@ -39,6 +41,11 @@ GAUGES = {
     "waiting": ("vllm:num_requests_waiting",),
     "kv_usage": ("vllm:kv_cache_usage_perc", "vllm:gpu_cache_usage_perc"),
 }
+# Counters, in prompt tokens. vLLM exports them even when the cache is off.
+CACHE_COUNTERS = {
+    "query_tokens": ("vllm:prefix_cache_queries_total",),
+    "hit_tokens": ("vllm:prefix_cache_hits_total",),
+}
 FIELDS = ["unix_time", "worker", "health", "gw_in_flight", *GAUGES]
 FETCH_ERRORS = (OSError, HTTPException, ValueError)  # refused, timeout, HTTP error status, bad JSON
 
@@ -51,8 +58,8 @@ def fetch(url: str, timeout: float) -> bytes:
         return r.read()
 
 
-def parse_gauges(text: str) -> dict[str, float | None]:
-    """Reads GAUGES from Prometheus text. A replica runs one engine, so each
+def parse_metrics(text: str, wanted: dict[str, tuple[str, ...]] = GAUGES) -> dict[str, float | None]:
+    """Reads the wanted metrics from Prometheus text. A replica runs one engine, so each
     gauge has one series; if there are several, counts add up and KV usage (a
     fraction) takes the highest. A gauge that is absent is None."""
     series: dict[str, list[float]] = {}
@@ -69,7 +76,7 @@ def parse_gauges(text: str) -> dict[str, float | None]:
         except (IndexError, ValueError):
             continue
     out: dict[str, float | None] = {}
-    for column, names in GAUGES.items():
+    for column, names in wanted.items():
         values = next((series[n] for n in names if n in series), None)
         if values is None:
             out[column] = None
@@ -78,11 +85,13 @@ def parse_gauges(text: str) -> dict[str, float | None]:
     return out
 
 
-def engine_gauges(worker_url: str, timeout: float) -> dict[str, float | None]:
+def engine_metrics(
+    worker_url: str, timeout: float, wanted: dict[str, tuple[str, ...]] = GAUGES
+) -> dict[str, float | None]:
     try:
-        return parse_gauges(fetch(worker_url.rstrip("/") + "/metrics", timeout).decode())
+        return parse_metrics(fetch(worker_url.rstrip("/") + "/metrics", timeout).decode(), wanted)
     except FETCH_ERRORS:
-        return dict.fromkeys(GAUGES)
+        return dict.fromkeys(wanted)
 
 
 def fmt(value: float | None) -> str:
@@ -107,7 +116,7 @@ def sample(gateway: str, out: Path, interval: float, duration: float | None, tim
             else:
                 gateway_up = True
             for w in workers:
-                gauges = engine_gauges(w["url"], timeout)
+                gauges = engine_metrics(w["url"], timeout)
                 writer.writerow([f"{now:.3f}", w["id"], w["health"], w["in_flight"], *map(fmt, gauges.values())])
             f.flush()
             # Next tick on the fixed schedule; ticks missed while slow are skipped.
@@ -127,6 +136,8 @@ def snapshot(gateway: str, out: Path, wait_idle: float, timeout: float) -> int:
         if not busy or time.monotonic() >= deadline:
             break
         time.sleep(0.1)
+    for w in data["workers"]:
+        w["engine_cache"] = engine_metrics(w["url"], timeout, CACHE_COUNTERS)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(data, indent=2) + "\n")
     if busy:
