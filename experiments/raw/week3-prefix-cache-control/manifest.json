@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "experiment": "week3-prefix-cache-control",
+  "run": "week3-prefix-cache-control",
+  "created_utc": "2026-12-15T05:06:22+00:00",
+  "git": {
+    "commit": "0d64d7f111f6c4df52d9569cf8a325b1ff1bb370",
+    "dirty": false
+  },
+  "slurm": {
+    "gpus_allocated": "1"
+  },
+  "gpus": [
+    {
+      "name": "NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition",
+      "memory_mib": "97887",
+      "driver": "595.84",
+      "compute_cap": "12.0"
+    }
+  ],
+  "versions": {
+    "vllm": "0.34.0",
+    "torch": "2.14.0+cu130",
+    "transformers": "5.22.2",
+    "nixl": null,
+    "python": "3.12.16"
+  },
+  "gateway_versions": {
+    "python": "3.12.16",
+    "httpx": "0.29.0",
+    "uvicorn": "0.55.0",
+    "uvloop": "0.23.0",
+    "httptools": "0.9.0",
+    "h11": "0.16.0"
+  },
+  "config": {
+    "MODEL": "Qwen/Qwen3-8B",
+    "MODEL_REVISION": "b968826d9c46dd6066d109eabc6255188de91218",
+    "VLLM_ARGS": "--dtype bfloat16 --max-model-len 4096 --max-num-seqs 16 --gpu-memory-utilization 0.45 --enforce-eager --attention-backend TRITON_ATTN --disable-flashinfer-autotune",
+    "VLLM_USE_FLASHINFER_SAMPLER": "0",
+    "NCCL_NET": "Socket"
+  },
+  "params": {
+    "seed": "1017",
+    "concurrency": "16",
+    "requests": "320",
+    "input_len": "512",
+    "shared_prefix_len": "256",
+    "output_len": "128",
+    "order": "off,on",
+    "gpu_timezone": "UTC"
+  }
+}
