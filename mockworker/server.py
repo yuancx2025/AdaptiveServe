@@ -10,6 +10,10 @@ Per-request overrides (headers), useful for tests and fault injection:
     X-Mock-TTFT-Ms:    delay before the first token
     X-Mock-ITL-Ms:     delay between tokens
     X-Mock-Fail-After: abort the connection after N tokens (simulated crash)
+
+With a prefix cache (off by default, see prefix_cache.py) the first token also
+waits for each uncached block of the prompt. POST /reset_prefix_cache empties
+it, like vLLM's development endpoint.
 """
 
 from __future__ import annotations
@@ -21,6 +25,8 @@ import time
 from collections.abc import Awaitable, Callable, MutableMapping
 from dataclasses import dataclass
 from typing import Any
+
+from mockworker.prefix_cache import BLOCK_TOKENS, PrefixCache
 
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
@@ -40,6 +46,8 @@ class Config:
     default_tokens: int = 16
     max_tokens: int = 4096
     fail_after: int = 0  # 0 = never
+    cache_blocks: int = 0  # prefix cache size; 0 = no cache
+    prefill_per_block: float = 0.0  # added to ttft for each uncached block of the prompt
 
 
 @dataclass(frozen=True)
@@ -64,6 +72,7 @@ class Server:
         self.log = log or logging.getLogger("mockworker")
         self._started = self._completed = self._cancelled = self._failed = 0
         self._seq = 0
+        self.cache = PrefixCache(self.cfg.cache_blocks)
 
     def stats(self) -> Stats:
         return Stats(self._started, self._completed, self._cancelled, self._failed)
@@ -78,6 +87,8 @@ class Server:
             await _respond_json(send, 200, self._models())
         elif method == "GET" and path == "/metrics":
             await _respond(send, 200, self._metrics().encode(), b"text/plain; version=0.0.4")
+        elif method == "POST" and path == "/reset_prefix_cache":
+            await _respond_json(send, 200, {"success": self.cache.reset()})
         elif method == "POST" and path in ("/v1/completions", "/v1/chat/completions"):
             await self._complete(scope, receive, send, chat=path == "/v1/chat/completions")
         else:
@@ -104,6 +115,9 @@ class Server:
         mock_id = f"mock-{self._seq}"
         self._started += 1
         fields = {"request_id": _header(scope, b"x-request-id"), "mock_id": mock_id}
+
+        blocks, uncached = self.cache.admit(_prompt(req))
+        ttft += uncached / BLOCK_TOKENS * self.cfg.prefill_per_block
 
         # The body is fully read, so the next receive() only returns when the
         # client disconnects (or after the response is complete).
@@ -156,6 +170,7 @@ class Server:
             self._completed += 1
         finally:
             watcher.cancel()
+            self.cache.free(blocks)
 
     def _params(self, scope: Scope) -> tuple[float, float, int]:
         ttft, itl, fail_after = self.cfg.ttft, self.cfg.itl, self.cfg.fail_after
@@ -174,9 +189,10 @@ class Server:
         }
 
     def _metrics(self) -> str:
-        """Request counters in Prometheus text format, plus vLLM's two queue
-        gauges, which benchmarks/route_sampler.py reads from real replicas.
-        The mock has no queue: every request runs as soon as it arrives."""
+        """Request counters in Prometheus text format, plus the vLLM metrics
+        that the benchmark scripts read from real replicas: the two queue
+        gauges and the prefix-cache token counters. The mock has no queue:
+        every request runs as soon as it arrives."""
         st = self.stats()
         lines = ["# TYPE mock_requests_total counter"]
         for outcome in ("started", "completed", "cancelled", "failed"):
@@ -188,8 +204,18 @@ class Server:
             f"vllm:num_requests_running{label} {running}",
             "# TYPE vllm:num_requests_waiting gauge",
             f"vllm:num_requests_waiting{label} 0",
+            "# TYPE vllm:prefix_cache_queries_total counter",
+            f"vllm:prefix_cache_queries_total{label} {self.cache.queried_tokens}",
+            "# TYPE vllm:prefix_cache_hits_total counter",
+            f"vllm:prefix_cache_hits_total{label} {self.cache.hit_tokens}",
         ]
         return "\n".join(lines) + "\n"
+
+
+def _prompt(req: dict[str, Any]) -> bytes:
+    """The part of the request a prefix cache would see."""
+    prompt = req.get("prompt", req.get("messages", ""))
+    return (prompt if isinstance(prompt, str) else json.dumps(prompt)).encode()
 
 
 # --- ASGI helpers
