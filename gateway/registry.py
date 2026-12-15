@@ -64,21 +64,28 @@ class Registry:
     def reserve(self, ws: WorkerState) -> None:
         ws.in_flight += 1
 
-    def release(self, worker_id: str, outcome: Outcome | None) -> None:
-        """Ends one reservation. Never raises: it runs in the proxy's finally
-        block, where an exception would replace the request's own error and
-        lose its log line. A release that matches no reservation is a bug,
-        so it is logged and the count stays at zero."""
+    def release(self, worker_id: str) -> None:
+        """Ends one reservation. Never raises: an exception here would cut off
+        a response that the worker completed, or replace the request's own
+        error. A release that matches no reservation is a bug, so it is
+        logged and the count stays at zero."""
         ws = self._by_id.get(worker_id)
         if ws is None:
             self.log.error("release for an unknown worker", extra={"fields": {"worker": worker_id}})
             return
-        # Counted on every release, so a double release shows up in the totals.
-        ws.outcomes[str(outcome) if outcome is not None else "unset"] += 1
         if ws.in_flight == 0:
             self.log.error("release without a reservation", extra={"fields": {"worker": worker_id}})
             return
         ws.in_flight -= 1
+
+    def record_outcome(self, worker_id: str, outcome: Outcome | None) -> None:
+        """Counts one finished request. Never raises: it runs in the proxy's
+        finally block."""
+        ws = self._by_id.get(worker_id)
+        if ws is None:
+            self.log.error("outcome for an unknown worker", extra={"fields": {"worker": worker_id}})
+            return
+        ws.outcomes[str(outcome) if outcome is not None else "unset"] += 1
 
     def record_probe(self, worker_id: str, ok: bool, reason: str) -> None:
         """Applies one health probe result. An up worker goes down only after

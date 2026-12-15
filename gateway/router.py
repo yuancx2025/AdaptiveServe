@@ -7,7 +7,8 @@ until prefix-aware routing in Week 3), and returns one of them or None.
 The Router does the rest. It builds the candidate list, records the pick and
 reserves the chosen worker as its last step, so a policy that raises leaves
 nothing reserved (the proxy turns the exception into a 503). The proxy calls
-release() when the request ends (docs/decisions/0005-routing-state.md).
+release() when the worker is done with the request, and record() once the
+request has ended (docs/decisions/0005-routing-state.md).
 """
 
 from __future__ import annotations
@@ -61,4 +62,8 @@ class Router:
 
     def release(self, rs: RequestState) -> None:
         if rs.worker is not None:
-            self.registry.release(rs.worker.id, rs.outcome)
+            self.registry.release(rs.worker.id)
+
+    def record(self, rs: RequestState) -> None:
+        if rs.worker is not None:
+            self.registry.record_outcome(rs.worker.id, rs.outcome)

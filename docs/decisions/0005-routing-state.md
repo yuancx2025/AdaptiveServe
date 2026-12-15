@@ -19,21 +19,24 @@ worker: health, in-flight count, consecutive probe failures, a count of
 health changes and per-outcome totals. Only the registry mutates it, only on
 the gateway's event loop. `/debug/workers` shows it read-only.
 
-**Reservations.** A `Picker` has two methods:
+**Reservations.** A `Picker` has three methods:
 
 - `pick()` selects and reserves, with the reservation as its last step. Nothing
   in it awaits, so select-then-reserve is atomic with respect to every other
   request on the one event loop (0004). No lock is needed while the gateway
   stays one process with one loop. If `pick()` raises, nothing was reserved,
   and the proxy answers 503.
-- `release(rs)` is called by the proxy, first thing in `_finish`, exactly when
-  `rs.worker` is set. `_finish` runs in `__call__`'s `finally`, after the
-  `TaskGroup` in `_serve` has closed the relay, the disconnect watcher and the
-  upstream response, so it covers success, upstream errors, timeouts, client
-  disconnects and the request task being cancelled at shutdown.
+- `release(rs)` frees the slot once the worker is done with the request and
+  **before the client can see the end of the response**: after the last
+  upstream byte and before the final body message, or before the gateway sends
+  its own 502 or 504. A request cut short (client gone, write timeout,
+  shutdown) frees it first thing in `_finish`, which runs in `__call__`'s
+  `finally` after the `TaskGroup` in `_serve` has closed everything.
+  `rs.slot_held` makes the release happen once, whichever path comes first.
+- `record(rs)` counts the outcome, in `_finish`. It is separate because the
+  final write to the client can still fail after the slot is free.
 - `Registry.release` never raises. An unknown worker or a release with no
-  reservation is logged as an error and the count is clamped at zero. Every
-  release adds one to the outcome totals, so a double release shows up there.
+  reservation is logged as an error and the count is clamped at zero.
 
 Release is part of the `Picker` interface rather than a `stream_end` hook, so
 a proxy built without the right hook cannot leak slots. Hooks stay for
@@ -67,6 +70,19 @@ to detect. If probes consume their full timeout, budget up to about 7 s
 from the fault, including the remainder of the preceding probe round and
 two interval-plus-timeout cycles. Scheduling delays can add time. There is
 no passive mark-down from failed requests and no retry this week.
+
+## Amendment (Dec 15, 2026): free the slot before the client sees the end
+
+Until Week 3, `release` ran only in `_finish`, after the final body message.
+A client can send its next request as soon as it has that message, so the next
+pick could count a request that was over. In a closed loop at full capacity,
+least-request then saw a false tie and could choose the full replica. With 32
+clients on two mock workers, 43–105 of 448 picks saw 32 or more requests in
+flight; with the early release, none did.
+
+One case remains. A response with a `Content-Length` ends, for the client, at
+its last byte, which the gateway relays before it learns that the upstream is
+done. Streams are chunked and not affected.
 
 ## Consequences
 

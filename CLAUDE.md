@@ -86,9 +86,11 @@ features unless asked.
 - **Routing state** (`gateway/registry.py`, `gateway/router.py`, ADR 0005).
   `Picker.pick()` selects and reserves, with the reservation as its last step
   and no `await` anywhere in it (that is what makes it atomic). The proxy
-  releases through `Picker.release()` exactly when `rs.worker` is set, first
-  thing in `_finish`; nothing else releases. `Registry.release` never raises:
-  an unknown worker or an underflow is logged and clamped. Health changes
+  frees the slot through `Proxy._release()`, once per reservation, before the
+  client can see the end of the response; `_finish` catches requests that were
+  cut short. Outcomes are counted separately (`Picker.record`), in `_finish`.
+  `Registry.release` never raises: an unknown worker or an underflow is logged
+  and clamped. Health changes
   never reset in-flight counts. Registry state is only touched on the event
   loop, never from threads (tests read it through `/debug/workers`).
 

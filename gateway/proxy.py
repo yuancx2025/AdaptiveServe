@@ -58,26 +58,34 @@ class Selection:
 class Picker(Protocol):
     """Chooses a worker for a request: StaticPicker, or gateway.router.Router
     (round-robin, least-request); Week 3 adds prefix-aware routing, which is
-    why the already-read body is passed in. Both methods run on the event
+    why the already-read body is passed in. All methods run on the event
     loop, so they must be fast and must not block or await.
 
     pick() returns the selection, or None if no worker is available. A picker that tracks load
     reserves the worker inside pick(), as its last step: if pick() raises,
-    the proxy answers 503 and never calls release().
+    the proxy answers 503 and calls neither method below.
 
-    release() is called by the proxy exactly once for every request whose
-    pick() returned a worker (rs.worker is set), after the request's tasks
-    and upstream response have finished, with rs.outcome set. It must never
-    raise."""
+    For every request whose pick() returned a worker (rs.worker is set), the
+    proxy calls each of these exactly once, in this order. Neither may raise.
+
+    release() frees the worker's slot. It runs when the worker is done with
+    the request and before the client can see the end of the response: a
+    client may send its next request the moment it does, and that pick must
+    not count this one. rs.outcome may still be unset.
+
+    record() counts how the request ended (rs.outcome is set). It runs last,
+    because the final write to the client can still fail."""
 
     def pick(self, scope: Scope, body: bytes) -> Selection | None: ...
 
     def release(self, rs: RequestState) -> None: ...
 
+    def record(self, rs: RequestState) -> None: ...
+
 
 @dataclass(frozen=True)
 class StaticPicker:
-    """Always returns the same worker. Tracks nothing, so release is a no-op."""
+    """Always returns the same worker. Tracks nothing, so the rest are no-ops."""
 
     worker: Worker
 
@@ -85,6 +93,9 @@ class StaticPicker:
         return Selection(self.worker)
 
     def release(self, rs: RequestState) -> None:
+        pass
+
+    def record(self, rs: RequestState) -> None:
         pass
 
 
@@ -127,6 +138,7 @@ class RequestState:
     err: BaseException | None = None
     in_flight_at_selection: int | None = None
     routing_duration_ms: float | None = None
+    slot_held: bool = False  # picked a worker whose slot is not released yet
 
 
 Hook = Callable[[RequestState], None]
@@ -290,6 +302,7 @@ class Proxy:
             await self._fail(send, rs, 503, Outcome.NO_WORKER, pick_error)
             return
         rs.worker = worker = selection.worker
+        rs.slot_held = True
         rs.in_flight_at_selection = selection.in_flight_at_selection
         if self.hooks.worker_picked:
             self.hooks.worker_picked(rs)
@@ -344,6 +357,7 @@ class Proxy:
                                 self.hooks.first_byte(rs)
                         await self._send(send, {"type": "http.response.body", "body": chunk, "more_body": True})
                         rs.bytes += len(chunk)
+                    self._release(rs)  # the worker is done; see Picker.release
                     await self._send(send, {"type": "http.response.body", "body": b"", "more_body": False})
                     rs.outcome = _relayed_outcome(resp.status_code)
                 finally:
@@ -379,7 +393,9 @@ class Proxy:
     async def _fail(
         self, send: Send, rs: RequestState, status: int, outcome: Outcome, err: BaseException | None
     ) -> None:
-        """Handles errors before any status line was sent to the client."""
+        """Handles errors before any status line was sent to the client. The
+        upstream exchange, if there was one, is already closed."""
+        self._release(rs)
         rs.outcome, rs.err, rs.status = outcome, err, status
         text = f"{http.HTTPStatus(status).phrase}\n".encode()
         headers = [
@@ -420,12 +436,20 @@ class Proxy:
             rs.outcome, rs.err = outcome, err
             rs.truncated = rs.status != 0
 
-    def _finish(self, rs: RequestState) -> None:
-        # First, so the worker slot is free even if a hook misbehaves. It runs
-        # in __call__'s finally, after the TaskGroup in _serve has closed the
-        # relay, the watcher and the upstream response.
-        if rs.worker is not None:
+    def _release(self, rs: RequestState) -> None:
+        """Frees the worker's slot, once, however many paths lead here."""
+        if rs.slot_held:
+            rs.slot_held = False
             self.picker.release(rs)
+
+    def _finish(self, rs: RequestState) -> None:
+        # First, so the slot is freed and the outcome counted even if a hook
+        # misbehaves. It runs in __call__'s finally, after the TaskGroup in
+        # _serve has closed the relay, the watcher and the upstream response.
+        # Requests that were cut short still hold their slot here.
+        self._release(rs)
+        if rs.worker is not None:
+            self.picker.record(rs)
         if self.hooks.stream_end:
             self.hooks.stream_end(rs)
         now = time.monotonic()

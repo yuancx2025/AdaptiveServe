@@ -24,9 +24,12 @@ def pick_id(router: Router) -> str | None:
     return selection.worker.id if selection else None
 
 
-def release(router: Router, worker_id: str) -> None:
+def finish(router: Router, worker_id: str) -> None:
+    """What the proxy does when a request on this worker ends."""
     w = next(s.worker for s in router.registry.states if s.worker.id == worker_id)
-    router.release(RequestState(id="r", method="POST", path="/v1/completions", start=0, worker=w, outcome=Outcome.OK))
+    rs = RequestState(id="r", method="POST", path="/v1/completions", start=0, worker=w, outcome=Outcome.OK)
+    router.release(rs)
+    router.record(rs)
 
 
 def in_flight(router: Router) -> dict[str, int]:
@@ -67,7 +70,7 @@ def test_least_request_ties_rotate() -> None:
     seen = []
     for _ in range(4):
         seen.append(pick_id(r))
-        release(r, seen[-1])
+        finish(r, seen[-1])
     assert seen == ["a", "b", "a", "b"]
     assert in_flight(r) == {"a": 0, "b": 0}
 
@@ -103,9 +106,9 @@ def test_policy_that_raises_reserves_nothing() -> None:
     assert in_flight(r) == {"a": 0}
 
 
-def test_release_records_outcome() -> None:
+def test_finished_request_frees_its_slot_and_counts_its_outcome() -> None:
     r = fleet("round-robin", "a")
     pick_id(r)
-    release(r, "a")
+    finish(r, "a")
     assert in_flight(r) == {"a": 0}
     assert r.registry.states[0].outcomes == {"ok": 1}
