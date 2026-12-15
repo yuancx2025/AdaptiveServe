@@ -4,6 +4,7 @@ A gateway started with several `--worker` flags spreads requests over them. Each
 
 ## Sub-features
 
+- `in_flight_at_selection` is the chosen worker's count just before this request reserves a slot. `routing_duration_ms` measures the synchronous picker call, including the reservation, when selection is attempted.
 - `worker-id-per-request` names the serving worker (`mock-a` or `mock-b`) in `X-Worker-ID`.
 - `idle-turns` alternates workers for requests sent one at a time.
 - `burst-balance` splits requests that are open at the same time evenly.
@@ -30,6 +31,7 @@ Preconditions:
 ## Gotchas
 
 - The launched fleet uses least-request. Round robin's strict a, b, a, b order is covered by `make test`; to drive it, start a separate gateway with `--policy round-robin`.
+- In the burst test, the five request logs per worker record pre-reservation counts 0 through 4. A request that finds no healthy worker still has a routing duration. Static mode has no tracked count, and a request rejected before routing has neither field.
 - `/debug/workers` and `/readyz` exist only on a gateway started with `--worker`. On `$GW` and `$GW_DEAD` (started with `--upstream`) they return `404`.
 - Outcome totals in `/debug/workers` count every finished request since launch, including drives from other recipes. Compare before and after a drive, not absolute values.
 - Hold streams open with `X-Mock-TTFT-Ms` below the 1s idle timeout. A longer silence is cut off by the idle timer (`upstream_idle_timeout`, curl exit 18), which is the timeouts feature, not this one.
