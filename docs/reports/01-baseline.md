@@ -27,7 +27,7 @@ from 40.05 to 246.00 ms.
 - The server took 80 seconds to become healthy. The measured cases took
   423.4 seconds in total. The launcher reached its pass marker 11 minutes
   26 seconds after startup. Raw JSON, the manifest, metrics, logs, and
-  one-second GPU samples are retained in the private OnDemand run folder.
+  one-second GPU samples are in the [sanitized run folder](../../experiments/raw/week1-baseline/).
 
 TTFT is time to first token measured at the client. TPOT is the per-request
 average time per output token after the first token, summarized here at
