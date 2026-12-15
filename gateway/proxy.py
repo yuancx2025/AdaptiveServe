@@ -47,13 +47,21 @@ class Worker:
     url: httpx.URL
 
 
+@dataclass(frozen=True)
+class Selection:
+    """The worker and its tracked load immediately before reserving this request."""
+
+    worker: Worker
+    in_flight_at_selection: int | None = None
+
+
 class Picker(Protocol):
     """Chooses a worker for a request: StaticPicker, or gateway.router.Router
     (round-robin, least-request); Week 3 adds prefix-aware routing, which is
     why the already-read body is passed in. Both methods run on the event
     loop, so they must be fast and must not block or await.
 
-    pick() returns None if no worker is available. A picker that tracks load
+    pick() returns the selection, or None if no worker is available. A picker that tracks load
     reserves the worker inside pick(), as its last step: if pick() raises,
     the proxy answers 503 and never calls release().
 
@@ -62,7 +70,7 @@ class Picker(Protocol):
     and upstream response have finished, with rs.outcome set. It must never
     raise."""
 
-    def pick(self, scope: Scope, body: bytes) -> Worker | None: ...
+    def pick(self, scope: Scope, body: bytes) -> Selection | None: ...
 
     def release(self, rs: RequestState) -> None: ...
 
@@ -73,8 +81,8 @@ class StaticPicker:
 
     worker: Worker
 
-    def pick(self, scope: Scope, body: bytes) -> Worker | None:
-        return self.worker
+    def pick(self, scope: Scope, body: bytes) -> Selection:
+        return Selection(self.worker)
 
     def release(self, rs: RequestState) -> None:
         pass
@@ -117,6 +125,8 @@ class RequestState:
     # sees a stream cut off mid-body, without its final `data: [DONE]`.
     truncated: bool = False
     err: BaseException | None = None
+    in_flight_at_selection: int | None = None
+    routing_duration_ms: float | None = None
 
 
 Hook = Callable[[RequestState], None]
@@ -268,15 +278,19 @@ class Proxy:
             self._mark(rs, Outcome.CLIENT_CANCELLED, e)
             return
 
+        pick_error: Exception | None = None
+        pick_start = time.perf_counter_ns()
         try:
-            worker = self.picker.pick(scope, body)
-        except Exception as e:  # a broken picker means no worker, not a crash
-            await self._fail(send, rs, 503, Outcome.NO_WORKER, e)
+            selection = self.picker.pick(scope, body)
+        except Exception as error:  # a broken picker means no worker, not a crash
+            selection = None
+            pick_error = error
+        rs.routing_duration_ms = (time.perf_counter_ns() - pick_start) / 1_000_000
+        if selection is None:
+            await self._fail(send, rs, 503, Outcome.NO_WORKER, pick_error)
             return
-        if worker is None:
-            await self._fail(send, rs, 503, Outcome.NO_WORKER, None)
-            return
-        rs.worker = worker
+        rs.worker = worker = selection.worker
+        rs.in_flight_at_selection = selection.in_flight_at_selection
         if self.hooks.worker_picked:
             self.hooks.worker_picked(rs)
 
@@ -429,6 +443,10 @@ class Proxy:
             fields["policy"] = self.policy
         if rs.worker is not None:
             fields["worker"] = rs.worker.id
+        if rs.in_flight_at_selection is not None:
+            fields["in_flight_at_selection"] = rs.in_flight_at_selection
+        if rs.routing_duration_ms is not None:
+            fields["routing_duration_ms"] = rs.routing_duration_ms
         if rs.first_byte_at is not None:
             fields["ttfb_ms"] = _ms(rs.start, rs.first_byte_at)
         # Never log request or response bodies: prompts may be private.

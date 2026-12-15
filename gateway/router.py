@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 
-from gateway.proxy import RequestState, Scope, Worker
+from gateway.proxy import RequestState, Scope, Selection
 from gateway.registry import Health, Registry, WorkerState
 
 Policy = Callable[[Sequence[WorkerState], bytes], WorkerState | None]
@@ -46,7 +46,7 @@ class Router:
         self._policy = POLICIES[policy]
         self._last = -1  # index in registry.states of the last worker picked
 
-    def pick(self, scope: Scope, body: bytes) -> Worker | None:
+    def pick(self, scope: Scope, body: bytes) -> Selection | None:
         states = self.registry.states
         n = len(states)
         rotated = (states[(self._last + 1 + i) % n] for i in range(n))
@@ -54,9 +54,10 @@ class Router:
         chosen = self._policy(candidates, body)
         if chosen is None:
             return None
+        selection = Selection(chosen.worker, chosen.in_flight)
         self._last = states.index(chosen)
         self.registry.reserve(chosen)  # last: nothing after it can fail
-        return chosen.worker
+        return selection
 
     def release(self, rs: RequestState) -> None:
         if rs.worker is not None:

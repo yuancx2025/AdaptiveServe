@@ -20,8 +20,8 @@ def fleet(policy: str, *ids: str, up: tuple[str, ...] | None = None) -> Router:
 
 
 def pick_id(router: Router) -> str | None:
-    w = router.pick(SCOPE, b"")
-    return w.id if w else None
+    selection = router.pick(SCOPE, b"")
+    return selection.worker.id if selection else None
 
 
 def release(router: Router, worker_id: str) -> None:
