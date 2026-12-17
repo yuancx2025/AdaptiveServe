@@ -6,6 +6,12 @@ blocks, each block is identified by its content and everything before it, the
 blocks of running requests cannot be evicted, and the rest are evicted least
 recently used, the end of a prompt before its beginning.
 
+A block counts as cached from the moment a request that computes it is let in,
+not once it is computed. vLLM does the same (the end of allocate_slots() in
+v0.34.0), so that requests scheduled in one step can share a prefix. In vLLM
+the second request still ends that step together with the first. The mock has no
+steps, so its second request can answer before the first one's prefill is over.
+
 It has no tokenizer: a "token" is 4 bytes of prompt. Generated tokens are not
 cached (vLLM does cache them), and a prompt that does not fit is let in anyway
 (vLLM would queue it).

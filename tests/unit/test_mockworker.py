@@ -86,6 +86,17 @@ def test_cache_keeps_the_blocks_of_running_requests() -> None:
     assert run(c, prompt("a", "b")) == 0
 
 
+def test_a_prefix_is_shared_while_its_first_request_is_still_running() -> None:
+    """vLLM registers blocks when it schedules a request, before it computes
+    them, so a burst on a new prefix misses once, not once per request."""
+    c = PrefixCache(100)
+    _, uncached = c.admit(prompt("a", "b"))
+    assert uncached == 129
+    _, uncached = c.admit(prompt("a", "b"))
+    assert uncached == 1
+    assert c.hit_tokens == 128
+
+
 def test_cached_prompt_starts_sooner_and_is_counted(serve) -> None:
     url = serve(Server(Config(ttft=0, itl=0, cache_blocks=100, prefill_per_block=0.1)), lifespan="off")
 
