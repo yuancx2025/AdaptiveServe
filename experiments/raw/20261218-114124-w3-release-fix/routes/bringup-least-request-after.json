@@ -1,0 +1,39 @@
+{
+  "policy": "least-request",
+  "workers": [
+    {
+      "id": "replica-a",
+      "url": "http://127.0.0.1:22581",
+      "health": "up",
+      "in_flight": 0,
+      "consecutive_failures": 0,
+      "transitions": 1,
+      "last_probe_at": 1797612848.680288,
+      "last_transition_at": 1797612842.6720269,
+      "outcomes": {
+        "ok": 2
+      },
+      "engine_cache": {
+        "query_tokens": 0.0,
+        "hit_tokens": 0.0
+      }
+    },
+    {
+      "id": "replica-b",
+      "url": "http://127.0.0.1:22582",
+      "health": "up",
+      "in_flight": 0,
+      "consecutive_failures": 0,
+      "transitions": 1,
+      "last_probe_at": 1797612848.6805732,
+      "last_transition_at": 1797612842.6723545,
+      "outcomes": {
+        "ok": 2
+      },
+      "engine_cache": {
+        "query_tokens": 0.0,
+        "hit_tokens": 0.0
+      }
+    }
+  ]
+}

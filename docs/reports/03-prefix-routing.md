@@ -159,4 +159,26 @@ with higher p95 TTFT for prefix-aware.
 
 ## Results
 
+### GPU-1 and GPU-2
+
+The five-point GPU-1 fit above uses the [sanitized prefill sweep](../../experiments/raw/20261218-114124-w3-prefill/). Its zero-hit control explains why the earlier cached length sweep understated the cost of long prompts. The slope measures time to first token at concurrency one. The 16-client cache on/off study measures a different operating point, where the engine can batch work across requests.
+
+All nine GPU-2 cells passed validation. The table uses the paired two-replica cells at concurrency 32. Each completed 640 requests of 512 input and 128 output tokens with prefix caching disabled. [Sanitized GPU-2 evidence](../../experiments/raw/20261218-114124-w3-release-fix/)
+
+| Round | Round robin req/s | Least-request req/s | Least-request change | Round robin p95 TTFT | Least-request p95 TTFT | Sampled peak, both policies |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 11.924 | 11.920 | −0.04% | 597 ms | 484 ms | 32 |
+| 2 | 12.035 | 11.998 | −0.31% | 564 ms | 476 ms | 32 |
+| 3 | 12.142 | 12.019 | −1.01% | 575 ms | 488 ms | 32 |
+
+Least-request throughput averaged 0.46% below round robin. The third pair missed the 1% prediction by 0.01 percentage points at full precision. Every sampled total stayed at or below 32, and p95 TTFT improved in each pair. The findings are consistent with eliminating stale reservations. The pre-fix comparison came from a separate job, and the one-second sampler measures the observed peak. The lifecycle test checks release before the final client write directly.
+
+### GPU-3 smoke
+
+The first smoke brought up both replicas and passed the repeated-prefix check. The JSONL benchmark then stopped because `vllm bench serve --dataset-name custom` imports pandas. An isolated dependency directory supplied pandas 3.1.2 for the retry and matrix. Both jobs used the same gateway and vLLM code revision and the existing NumPy 2.3.5. [Initial smoke evidence](../../experiments/raw/20261218-114124-w3-smoke/)
+
+The retry completed all 80 requests at 3,264 input and 64 output tokens each. Each replica served 40 requests. The gateway predicted 49.346% and 46.798% cache hits per replica, while vLLM counted 49.412% and 47.059%. [Measured smoke evidence](../../experiments/raw/20261218-151143-w3-smoke/)
+
+### GPU-3 matrix
+
 The GPU-3 comparison is pending.
