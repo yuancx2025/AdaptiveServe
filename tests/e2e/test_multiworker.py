@@ -8,6 +8,7 @@ in-flight count is back to 0, so no path leaks a reservation.
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
@@ -85,10 +86,11 @@ def test_round_robin_alternates(serve) -> None:
     assert {i: w["outcomes"] for i, w in drained(gw).items()} == {"a": {"ok": 2}, "b": {"ok": 2}}
 
 
-def test_least_request_burst_splits_evenly(serve) -> None:
+def test_least_request_burst_splits_evenly(serve, caplog) -> None:
     """Ten streams held open in prefill: each pick saw the reservations of
     the picks before it, so the two workers carry five each."""
     gw = gateway(serve, "least-request", {"a": serve(mock(), lifespan="off"), "b": serve(mock(), lifespan="off")})
+    caplog.set_level(logging.INFO, logger="gateway.proxy")
     with ThreadPoolExecutor(10) as pool:
         runs = [pool.submit(stream, gw, 2, {"X-Mock-TTFT-Ms": "1000"}) for _ in range(10)]
         wait_for(lambda: sum(w["in_flight"] for w in workers(gw).values()) == 10)
@@ -97,6 +99,11 @@ def test_least_request_burst_splits_evenly(serve) -> None:
             events, status, err = r.result()
             assert err is None and status == 200 and events[-1].data == "[DONE]"
     assert {i: w["outcomes"] for i, w in drained(gw).items()} == {"a": {"ok": 5}, "b": {"ok": 5}}
+    wait_for(lambda: sum(record.getMessage() == "request finished" for record in caplog.records) == 10)
+    logs = [record.fields for record in caplog.records if record.getMessage() == "request finished"]
+    for worker_id in ("a", "b"):
+        assert sorted(row["in_flight_at_selection"] for row in logs if row["worker"] == worker_id) == list(range(5))
+    assert all(0 <= row["routing_duration_ms"] < row["duration_ms"] for row in logs)
 
 
 def test_least_request_favors_the_faster_worker(serve) -> None:
@@ -129,12 +136,18 @@ def test_unhealthy_worker_gets_no_traffic_then_recovers(serve) -> None:
     assert after["a"]["transitions"] == 1
 
 
-def test_all_workers_down_is_503(serve) -> None:
+def test_all_workers_down_is_503(serve, caplog) -> None:
     a, b = Switchable(mock()), Switchable(mock())
     gw = gateway(serve, "least-request", {"a": serve(a, lifespan="off"), "b": serve(b, lifespan="off")})
     a.healthy = b.healthy = False
     wait_for(lambda: all(w["health"] == "down" for w in workers(gw).values()))
+    caplog.set_level(logging.INFO, logger="gateway.proxy")
     assert complete(gw) == (503, None)
+    wait_for(lambda: any(record.getMessage() == "request finished" for record in caplog.records))
+    log = next(record.fields for record in caplog.records if record.getMessage() == "request finished")
+    assert log["outcome"] == "no_worker"
+    assert log["routing_duration_ms"] >= 0
+    assert "in_flight_at_selection" not in log
     assert httpx.get(gw + "/readyz", trust_env=False).status_code == 503
     assert all(w["outcomes"] == {} for w in drained(gw).values()), "a 503 must not reserve a worker"
 
