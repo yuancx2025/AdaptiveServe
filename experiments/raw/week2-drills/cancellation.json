@@ -1,0 +1,10 @@
+{
+  "worker": "replica-a",
+  "gateway_outcome": "client_cancelled",
+  "gateway_status": 200,
+  "truncated": true,
+  "bytes_relayed": 36171,
+  "vllm_abort_counter_before": 0,
+  "vllm_abort_counter_after": 0,
+  "vllm_abort_log_lines": 0
+}

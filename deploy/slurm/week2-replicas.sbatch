@@ -15,15 +15,16 @@
 # Conditions, all through the gateway, with both replicas loaded throughout:
 #   A  one worker (replica-a), round robin; replica-b stays idle
 #   B  two workers, round robin
-#   C  two workers, least-request; round 1 at concurrency 32 only (expected to match B)
+#   C  two workers, least-request; concurrency 32, paired with B in every round
 # Each condition gets a fresh gateway and an uncounted warm-up, then a closed-
 # loop sweep: 512 input / 128 output tokens with --ignore-eos, 20 x concurrency
-# prompts. Rounds alternate the order (A B, then B A, then A B), and runs at
+# prompts. Rounds rotate condition order, and runs at
 # the same round and concurrency share a seed, so A and B see the same prompts.
 # Prefix caching is off; the other engine flags are Week 1's VLLM_ARGS.
 #
 # Every measured run sits between two /debug/workers snapshots. Check them with
-#   python benchmarks/summarize.py <run>/results --expect-output-len 128 --routes <run>/routes
+#   python benchmarks/summarize.py <run>/results --expect-output-len 128 \
+#     --routes <run>/routes --expected-runs <run>/expected-results.csv
 # route-samples.csv (1 Hz), events.csv (timeline), gpu.csv and gateway-cpu-*.csv
 # explain the numbers.
 
@@ -55,14 +56,32 @@ condition_gateway() {
   esac
 }
 
+condition_order() {
+  case $(( $1 % 3 )) in
+    1) echo "A B C" ;;
+    2) echo "C B A" ;;
+    0) echo "A C B" ;;
+  esac
+}
+
+condition_levels() {
+  if [[ $1 == C ]]; then echo 32; else echo "$CONCURRENCY"; fi
+}
+
+printf 'name,num_prompts\n' >expected-results.csv
 for (( ROUND = 1; ROUND <= ROUNDS; ROUND++ )); do
-  if (( ROUND % 2 )); then ORDER="A B"; else ORDER="B A"; fi
-  if (( ROUND == 1 )); then ORDER="$ORDER C"; fi
-  for COND in $ORDER; do
+  for COND in $(condition_order "$ROUND"); do
+    for C in $(condition_levels "$COND"); do
+      printf '%s_c%s_r%s,%s\n' "$COND" "$C" "$ROUND" "$(( C * 20 ))" >>expected-results.csv
+    done
+  done
+done
+
+for (( ROUND = 1; ROUND <= ROUNDS; ROUND++ )); do
+  for COND in $(condition_order "$ROUND"); do
     condition_gateway "$COND" "${COND}_r${ROUND}"
     warm_gateway "${COND}_r${ROUND}"
-    if [[ $COND == C ]]; then LEVELS=32; else LEVELS=$CONCURRENCY; fi
-    for C in $LEVELS; do
+    for C in $(condition_levels "$COND"); do
       SEED=$(( BASE_SEED + ROUND * 1000 + C )) routed_bench "${COND}_c${C}_r${ROUND}" \
         --random-input-len 512 --random-output-len 128 --ignore-eos \
         --num-prompts $(( C * 20 )) --max-concurrency "$C" --request-rate inf || continue

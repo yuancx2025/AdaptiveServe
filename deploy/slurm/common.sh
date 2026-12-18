@@ -386,6 +386,47 @@ routing_check() {
   echo "$name: $n streams complete, served by: $*"
 }
 
+# Hold a decoding stream open, then prove least-request chooses the other
+# replica twice. The first short request moves the tie-break back to the
+# busy replica, so the second pick distinguishes least-request from RR.
+check_idle_replica() {
+  "$GATEWAY_PYTHON" - "$GW" "$MODEL" "$1" "$2" <<'PYTHON'
+import csv
+import sys
+import time
+
+import httpx
+
+gateway, model, busy, idle = sys.argv[1:]
+params = {"model": model, "prompt": "Hello", "ignore_eos": True}
+with httpx.Client(base_url=gateway, timeout=10, trust_env=False) as client:
+    with client.stream("POST", "/v1/completions", json={**params, "max_tokens": 2000, "stream": True}) as held:
+        held.raise_for_status()
+        lines = held.iter_lines()
+        if not next(lines, "").startswith("data: {") or held.headers.get("x-worker-id") != busy:
+            raise SystemExit("the first stream did not start decoding on the expected replica")
+        for request in (1, 2):
+            deadline = time.monotonic() + 5
+            while True:
+                snapshot = client.get("/debug/workers").raise_for_status().json()
+                in_flight = {w["id"]: w["in_flight"] for w in snapshot["workers"]}
+                if in_flight == {busy: 1, idle: 0}:
+                    break
+                if in_flight.get(busy) != 1 or time.monotonic() >= deadline:
+                    raise SystemExit(f"expected just {busy} busy before request {request}: {in_flight}")
+                time.sleep(0.05)
+            reply = client.post("/v1/completions", json={**params, "max_tokens": 2}).raise_for_status()
+            if reply.headers.get("x-worker-id") != idle:
+                raise SystemExit(f"least-request did not select idle worker {idle}")
+
+with open("routing-check.csv", "a", newline="") as f:
+    csv.writer(f).writerows(
+        ("bringup-least-request-busy", number, worker) for number, worker in enumerate((busy, idle, idle), 1)
+    )
+PYTHON
+  route_snapshot bringup-least-request-busy-after
+}
+
 # bringup_replicas: the Week 2 bring-up, before any measured run.
 #   1. Two GPUs, recorded (gpu-topology.txt) and idle.
 #   2. One TP=1 replica per GPU, each checked directly.
@@ -426,6 +467,14 @@ bringup_replicas() {
   for policy in round-robin least-request; do
     start_gateway "bringup-$policy" --worker replica-a="$A" --worker replica-b="$B" --policy "$policy"
     routing_check "bringup-$policy" 4 replica-a replica-b
+    if [[ $policy == round-robin ]]; then
+      if [[ $(awk -F, '$1 == "bringup-round-robin" {print $3}' routing-check.csv) != $'replica-a\nreplica-b\nreplica-a\nreplica-b' ]]; then
+        echo "round robin did not alternate replicas" >&2
+        return 1
+      fi
+    else
+      check_idle_replica replica-a replica-b
+    fi
     stop_gateway
   done
 }

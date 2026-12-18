@@ -16,8 +16,13 @@ DIR/<run>-before.json and DIR/<run>-after.json (benchmarks/route_sampler.py
 snapshot). The run is rejected if a worker changed health during it, if any
 request was in flight at either end, or if the gateway finished any request
 with an outcome other than ok. A routed_<worker> column counts the requests the
-gateway finished on each worker during the run, including the test request
-`vllm bench serve` sends before the measured ones.
+gateway finished on each worker during the run. Some `vllm bench serve`
+versions send one test request before the measured ones, which adds one to
+these counts; with vLLM 0.34.0 they equal the number of prompts.
+
+With --expected-runs FILE, require each planned result listed in the job's
+expected-results.csv (name,num_prompts), including its snapshots when --routes
+is used. The plan supplies the prompt count if vLLM omits it.
 
 Runs named drill_* (failure drills) are reported but never rejected. Runs
 named warmup* are left out.
@@ -55,11 +60,18 @@ def per_request(data: dict, key: str) -> float | None:
     return total / completed
 
 
-def check(data: dict, expect_output_len: int | None) -> tuple[list[str], list[str]]:
+def check(
+    data: dict, expect_output_len: int | None, expected_prompts: int | None = None
+) -> tuple[list[str], list[str]]:
     """Returns (problems, warnings) for one run."""
     problems, warnings = [], []
     completed, sent = data.get("completed"), data.get("num_prompts")
-    if completed is None or sent is None:
+    if expected_prompts is not None:
+        if completed != expected_prompts:
+            problems.append(f"expected {expected_prompts} completions, got {completed}")
+        if sent is not None and sent != expected_prompts:
+            problems.append(f"expected {expected_prompts} prompts, benchmark reports {sent}")
+    elif completed is None or sent is None:
         warnings.append("no completed/num_prompts: completeness not checked")
     elif completed < sent:
         problems.append(f"only {completed} of {sent} requests completed")
@@ -68,7 +80,8 @@ def check(data: dict, expect_output_len: int | None) -> tuple[list[str], list[st
     if expect_output_len is not None:
         mean_out = per_request(data, "total_output_tokens")
         if mean_out is None:
-            warnings.append("no total_output_tokens: output length not checked")
+            message = "no total_output_tokens: output length not checked"
+            (warnings if expected_prompts is None else problems).append(message)
         elif abs(mean_out - expect_output_len) > LENGTH_TOLERANCE * expect_output_len:
             problems.append(f"{mean_out:.1f} output tokens per request, expected {expect_output_len}")
     return problems, warnings
@@ -104,24 +117,47 @@ def main() -> None:
     ap.add_argument("-o", "--output", type=Path)
     ap.add_argument("--expect-output-len", type=int, help="output tokens every request should produce")
     ap.add_argument("--routes", type=Path, help="folder of <run>-before.json / <run>-after.json route snapshots")
+    ap.add_argument("--expected-runs", type=Path, help="planned benchmark cells and prompt counts (CSV)")
     args = ap.parse_args()
+
+    expected: dict[str, int] = {}
+    if args.expected_runs:
+        with args.expected_runs.open(newline="") as f:
+            for row in csv.DictReader(f):
+                name = row["name"]
+                count = int(row["num_prompts"])
+                if name in expected or count < 1:
+                    sys.exit(f"invalid or duplicate planned benchmark: {name}")
+                expected[name] = count
+        if not expected:
+            sys.exit(f"no planned runs in {args.expected_runs}")
 
     files = sorted(p for p in args.results_dir.glob("*.json") if not p.stem.startswith("warmup"))
     if not files:
         sys.exit(f"no result JSON in {args.results_dir}")
 
+    missing = sorted(expected.keys() - {f.stem for f in files})
+    for name in missing:
+        print(f"INCOMPLETE: {name}: no result JSON for planned run", file=sys.stderr)
+
     runs = []
     for f in files:
         data = json.loads(f.read_text())
-        problems, warnings = check(data, args.expect_output_len)
+        expected_prompts = expected.get(f.stem)
+        problems, warnings = check(data, args.expect_output_len, expected_prompts)
+        if expected and expected_prompts is None and not f.stem.startswith("drill_"):
+            problems.append("result was not in the planned matrix")
         routed: dict[str, int] = {}
         if args.routes:
             before, after = (args.routes / f"{f.stem}-{side}.json" for side in ("before", "after"))
             if before.exists() and after.exists():
                 routed, route_problems = route_check(json.loads(before.read_text()), json.loads(after.read_text()))
                 problems += route_problems
+                if expected_prompts is not None and sum(routed.values()) < expected_prompts:
+                    problems.append(f"gateway recorded fewer than {expected_prompts} routed requests")
             else:
-                warnings.append("no route snapshots: routing not checked")
+                message = "no route snapshots: routing not checked"
+                (warnings if expected_prompts is None else problems).append(message)
         runs.append((f.stem, data, routed, problems, warnings))
     worker_ids = list(dict.fromkeys(w for _, _, routed, _, _ in runs for w in routed))
 
@@ -143,8 +179,8 @@ def main() -> None:
     if args.output:
         out.close()
         print(f"wrote {args.output} ({len(files)} runs)")
-    if bad:
-        sys.exit(f"{len(bad)} of {len(files)} runs did not measure what they were meant to: {', '.join(bad)}")
+    if bad or missing:
+        sys.exit(f"benchmark evidence incomplete: {', '.join([*missing, *bad])}")
 
 
 if __name__ == "__main__":

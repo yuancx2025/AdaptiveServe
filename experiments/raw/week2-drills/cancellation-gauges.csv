@@ -1,0 +1,9 @@
+seconds_from_client_gone,worker,gateway_in_flight,engine_running,engine_waiting
+-3.758,replica-a,0,0,0
+-2.758,replica-a,0,0,0
+-1.758,replica-a,1,1,0
+-0.758,replica-a,1,1,0
+0.242,replica-a,0,0,0
+1.242,replica-a,0,0,0
+2.242,replica-a,0,0,0
+3.242,replica-a,0,0,0

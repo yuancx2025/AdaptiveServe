@@ -31,8 +31,9 @@ if [[ "$GATEWAY_CMD" == *" -m gateway" ]]; then
   GATEWAY_VERSIONS_FROM=$GATEWAY_PYTHON
 fi
 
-VLLM=http://127.0.0.1:8000
-GW=http://127.0.0.1:8080
+job_ports
+VLLM=http://127.0.0.1:$PORT_A
+GW=http://127.0.0.1:$GW_PORT
 RATE=${RATE:-4}
 PROMPTS=${PROMPTS:-200}
 SEED=${SEED:-1}
@@ -41,21 +42,26 @@ SEED=${SEED:-1}
 VLLM_ARGS="$VLLM_ARGS --no-enable-prefix-caching"
 
 start_gpu_sampler gpu.csv
-start_vllm 8000 vllm-server.log
+start_vllm "$PORT_A" vllm-server.log
 wait_health "$VLLM/health" 1800
 scrape_metrics "$VLLM/metrics" vllm-metrics-start.txt
 
 # PYTHONPATH makes `-m gateway` importable from the run directory. Go's flag
 # package also accepts --listen/--upstream, so GATEWAY_CMD can be either.
 # shellcheck disable=SC2086  # GATEWAY_CMD is a command line on purpose
-PYTHONPATH="$REPO_DIR" $GATEWAY_CMD --listen 127.0.0.1:8080 --upstream "$VLLM" 2>gateway.log &
+PYTHONPATH="$REPO_DIR" $GATEWAY_CMD --listen "127.0.0.1:$GW_PORT" --upstream "$VLLM" 2>gateway.log &
 GW_PID=$!
 BG_PIDS+=($GW_PID)
 wait_health "$GW/healthz" 30
 start_proc_sampler "$GW_PID" gateway-cpu.csv
 
-write_manifest --experiment gateway-overhead --param rate="$RATE" --param prompts="$PROMPTS" --param seed="$SEED" \
+write_manifest --experiment gateway-overhead --param rate="$RATE" --param num_prompts="$PROMPTS" --param seed="$SEED" \
   --param gateway_cmd="$GATEWAY_CMD" --gateway-python "$GATEWAY_VERSIONS_FROM"
+
+printf 'name,num_prompts\n' >expected-results.csv
+for ROUND in 1 2 3; do
+  printf 'direct_r%s,%s\ngateway_r%s,%s\n' "$ROUND" "$PROMPTS" "$ROUND" "$PROMPTS" >>expected-results.csv
+done
 
 bench warmup "$VLLM" --random-input-len 256 --random-output-len 32 --num-prompts 10 --max-concurrency 1
 
