@@ -1,7 +1,7 @@
 # Report 03: Following the prefix cache
 
-**Status: predictions only. Nothing here has run on a GPU yet.** The
-predictions were recorded on December 15, 2026. They come from a simulator
+**Status: prefill calibration measured. The full routing comparison is pending.** The
+original predictions were recorded on December 15, 2026. They come from a simulator
 (`benchmarks/cache_sim.py`) that runs the gateway's real routing code against
 a model of two vLLM engines.
 
@@ -117,6 +117,46 @@ about 45, 71, 123, 175 and 215 ms for 512, 1,024, 2,048, 3,072 and 3,840
 prompt tokens. If the sweep disagrees, add a second prediction table here
 before submitting the comparison, and keep this one.
 
+## Calibration before the routing comparison
+
+The Dec 18 uncached sweep completed 20 requests at each prompt length on one
+RTX PRO 6000 Blackwell Max-Q. vLLM counted 0 hits over 222,720 queried tokens
+across the job, which also included a warm-up and a 512-token throughput cell.
+
+| Input tokens | Completions | Measured p50 TTFT | Measured p95 TTFT |
+| ---: | ---: | ---: | ---: |
+| 512 | 20 | 44.59 ms | 46.46 ms |
+| 1,024 | 20 | 78.34 ms | 80.53 ms |
+| 2,048 | 20 | 144.61 ms | 148.42 ms |
+| 3,072 | 20 | 221.31 ms | 231.48 ms |
+| 3,840 | 20 | 288.66 ms | 293.89 ms |
+
+An ordinary least-squares fit of median TTFT to prompt length gives
+**0.07256 ms/token** with a 3.19 ms intercept and R² of 0.997. That slope is
+42% above the cache on/off estimate at 16 clients. The two measurements use
+different concurrency and differ in what they estimate. The new slope is
+above the plan's 0.03 ms/token sizing threshold, so the workloads stay as planned.
+
+The following five-seed sensitivity predictions were recorded on Dec 18 before
+submission of the full GPU-3 matrix. Only the simulator's prefill cost changed
+(`python -m benchmarks.cache_sim predict --prefill-ms 0.07255599175021242 --seeds 5`).
+
+| Workload | Policy | Prompt tokens cached | Requests/s | p50 TTFT | p95 TTFT |
+| --- | --- | ---: | ---: | ---: | ---: |
+| P1 | least-request | 91.8% | 22.49 | 126 ms | 346 ms |
+| | prefix-aware | 92.1% | 22.34 | 79 ms | 615 ms |
+| | prefix-hash | 92.9% | 21.66 | 97 ms | 1,068 ms |
+| P2 | least-request | 61.8% | 12.48 | 329 ms | 995 ms |
+| | prefix-aware | 87.7% | 19.67 | 78 ms | 832 ms |
+| | prefix-hash | 89.4% | 19.81 | 87 ms | 949 ms |
+| P3 | least-request | 80.3% | 17.16 | 284 ms | 808 ms |
+| | prefix-aware | 88.4% | 20.23 | 62 ms | 670 ms |
+| | prefix-hash | 89.0% | 16.03 | 419 ms | 1,608 ms |
+
+With this calibration, prefix-aware throughput is about 58% above least-request
+on P2 and 18% above it on P3. The P1 throughput difference remains under 1%,
+with higher p95 TTFT for prefix-aware.
+
 ## Results
 
-Not run yet.
+The GPU-3 comparison is pending.
