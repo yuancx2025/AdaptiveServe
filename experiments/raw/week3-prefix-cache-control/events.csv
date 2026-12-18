@@ -1,0 +1,15 @@
+unix_time,event,detail
+1797311183.284,replica_start,cache_off
+1797311263.511,replica_healthy,cache_off
+1797311263.766,gateway_start,cache_off
+1797311293.503,run_start,cache_off
+1797311363.780,run_end,cache_off
+1797311364.457,gateway_stop,
+1797311364.508,replica_stop,cache_off
+1797311364.775,replica_start,cache_on
+1797311404.919,replica_healthy,cache_on
+1797311405.175,gateway_start,cache_on
+1797311426.698,run_start,cache_on
+1797311493.236,run_end,cache_on
+1797311493.522,gateway_stop,
+1797311493.528,replica_stop,cache_on

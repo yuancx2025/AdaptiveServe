@@ -238,6 +238,37 @@ at 33%, below the CPU threshold in the predictions.
 
 [Sanitized replica metrics, manifest, and physical placement](../../experiments/raw/week2-replicas/)
 
+### GPU clocks and power
+
+The clock analysis matches each GPU to its replica using `placement.csv`
+and joins the 1 Hz samples to each recorded benchmark window in
+`events.csv`. The 33 replica sweep cells had 5,828 GPU samples. The drill
+job had 1,428 samples across the eight policy comparisons and the two
+failure drills. The hottest recorded samples were 73 °C and 67 °C,
+respectively. No sample in either set had a thermal slowdown flag.
+The software power cap was active in 746 sweep samples (12.8%, including
+idle-GPU samples) and 360 drill samples (25.2%).
+[NVIDIA clock-event definitions](https://docs.nvidia.com/deploy/nvidia-smi/index.html#clocks-event-reasons)
+
+At concurrency 32, both policies had a median SM clock of 2,242 MHz on
+replica A and 2,220 MHz on replica B in every round. The two GPUs reported
+the software power cap in 17.7% of the pooled samples under round robin
+and 22.8% under least-request. Across the six GPU×round observations per
+policy, the 10th-percentile clocks overlapped (1,560–1,657 MHz for round
+robin and 1,575–1,732 MHz for least-request). The samples show power
+limiting in both policies and similar sustained clocks. They do not resolve
+the 2.9–3.7% throughput gap. The queue imbalance above remains observable
+in the same runs.
+
+[Replica sweep clock summary](../../experiments/analysis/week2-replicas-gpu-clocks.csv) ·
+[Drill clock summary](../../experiments/analysis/week2-drills-gpu-clocks.csv) ·
+[Clock summary generator](../../benchmarks/gpu_clocks.py)
+
+```bash
+python benchmarks/gpu_clocks.py experiments/raw/week2-replicas --timezone America/New_York
+python benchmarks/gpu_clocks.py experiments/raw/week2-drills --timezone America/New_York
+```
+
 ### Direct versus gateway
 
 All six runs completed 200 requests at the offered rate of 4 requests/s.
@@ -332,20 +363,49 @@ and are compared with p50 from the full benchmark summaries.
 | Restart until healthy | about 80 s | 39.9 s | Faster than predicted |
 | Gateway CPU, B at c = 64 | below 70% of one core | p95 29–30%, peak 33% | Yes |
 
-One replica was about 9% slower than in Report 01, and the gap grows with
-concurrency: 2.2% at concurrency 1, 5.5% at 8 and 9.3% at 16 (Report 01
-measured 63.37, 462.79 and 869.98 tokens/s). Report 01 ran with the prefix
-cache on, and 48% of its queried prompt tokens were cache hits, so its
-requests did about half the prefill work. A new request's prefill delays
-decoding for the whole running batch, and more concurrent requests mean more
-prefills per second. Missing cache hits would therefore cost more at higher
-concurrency. This is the likely cause, but it was not isolated: one A run at
-concurrency 16 with the prefix cache on would test it. The same effect fits
-two other rows. Below the cap, two replicas split the prefills, so each
-engine's batch is interrupted half as often, which would make B / A larger
-than predicted. The H2 predictions used Report 01's rates, so they inherit
-this offset: round robin landed 10% below its prediction and least-request
-15% below.
+One replica was slower than in Report 01 by 2.2% at concurrency 1, 5.5%
+at 8, and 9.3% at 16. Report 01 measured 63.37, 462.79, and 869.98 output
+tokens/s and recorded a 48% prefix-cache hit rate across its entire job.
+More concurrent requests mean more prefills per second, and prefill
+competes with decoding for GPU time. The difference in cache settings
+motivated the paired run below. The same mechanism could help explain two
+other results. Below the concurrency cap, two replicas split the prefills,
+which could make scaling larger than predicted. H2 used the cached
+Report 01 rates in its predictions, so a cache-off workload could explain
+part of the lower measured throughput.
+
+### Week 3 baseline control, December 15
+
+One Slurm allocation ran two arms in sequence on the same GPU. Each arm
+started a fresh engine and gateway, warmed up, and then sent the same
+320 requests at concurrency 16 through one round-robin worker. Each prompt
+had a 256-token shared prefix and 256 random tokens, with 128 generated
+tokens. Both arms completed all 320 requests with zero failures, stable
+worker health, and drained route snapshots.
+
+| Prefix cache | Output tok/s | p95 TTFT | p95 TPOT | Measured cached prompt tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Off | 783.38 | 493.24 ms | 19.97 ms | Cache disabled |
+| On | 851.27 | 269.19 ms | 18.69 ms | 81,344 / 163,840 (49.65%) |
+
+The hit rate uses the difference between the pre- and post-run vLLM
+counters, excluding warm-up. Cache-on increased output throughput by
+8.7% and reduced p95 TTFT by 45.4%. The cache-off result is within 0.8%
+of the Week 2 one-replica median at concurrency 16 (788.95 output
+tokens/s). The cache-on result is within 2.2% of Report 01's 869.98 output
+tokens/s. This supports prefix reuse as a contributor to the historical gap.
+This single off-then-on pair used an explicit shared prefix. Report 01
+ran directly against vLLM and reported cache hits across different
+benchmark cells, so the pair cannot assign the entire historical gap to
+prefix caching.
+
+[Sanitized control results, placement, metrics and launch script](../../experiments/raw/week3-prefix-cache-control/)
+
+To rerun on Slurm with the same site configuration:
+
+```bash
+deploy/slurm/submit.sh experiments/raw/week3-prefix-cache-control/job.sbatch week3-prefix-cache-control
+```
 
 ### v0.2 acceptance
 
@@ -383,12 +443,11 @@ steady-state performance comparisons.
   engine-workload CSVs, the gateway CPU summary, and the four cancellation
   and kill/restart files. Gateway drill events are an allowlisted export.
   Raw server and Slurm logs remain private on the cluster.
-- **GPU clocks and power.** `gpu.csv` recorded power draw and, where
-  `nvidia-smi` supports them, SM clocks and clock-event reasons. None of it
-  was analyzed. A clock or power
-  difference between the two GPUs is not ruled out as the cause of small
-  differences such as C vs. B. The 1.99× speedup suggests the GPUs are
-  closely matched.
+- **GPU telemetry.** The 1 Hz samples report clock frequency and clock-event
+  state at the sampling instant. They cannot show how long brief events
+  lasted or how they lined up with prefill and decode. The Week 1 trace has
+  power and temperature but no SM-clock columns, so there is no direct
+  clock comparison for the 9.3% historical throughput gap.
 - **Statistics.** A, B and C ran three rounds, H1 and H2 two, and each drill
   once. Each p95 comes from 20 × concurrency requests, so only 20 at
   concurrency 1. The committed summaries include p50 and p95 latencies.
