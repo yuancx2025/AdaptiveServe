@@ -1,6 +1,6 @@
 # Timeouts
 
-The gateway never applies a whole-response timeout. A worker that goes silent for longer than the idle timeout is cut off. A worker that is slow but keeps sending survives any total length up to the request cap. Before the status line is sent, a timeout becomes a `504`; after it, the stream is truncated (docs/decisions/0003-streaming-timeouts.md).
+The idle timeout limits each wait for an upstream read. The request cap limits the whole upstream exchange, including a worker that keeps sending data. A timeout before the response status line yields `504`. A timeout after the status line truncates the stream (docs/decisions/0003-streaming-timeouts.md).
 
 ## Sub-features
 
@@ -28,5 +28,5 @@ Preconditions:
 ## Gotchas
 
 - The non-streaming 504 comes from the idle timer, not the request cap, because waiting for response headers counts as idle time. Only the `request-cap` drive proves the cap.
-- The streaming silent-worker case is a `200` followed by truncation, not a `504`: the gateway sends the status line before the first token on purpose.
+- In the streaming silent-worker case, the mock sends `200` before its first token. The gateway forwards that status line and truncates the body when the idle timeout expires.
 - Timings scale with the launch settings. If you relaunch with different `VERIFY_*` values, recompute the expected times before judging a result.

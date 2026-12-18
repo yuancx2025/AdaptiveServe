@@ -1,6 +1,6 @@
 # Client cancellation
 
-When a client disconnects in the middle of a stream, the gateway cancels the upstream request, so the worker stops generating tokens nobody will read. On a real GPU this frees the capacity immediately.
+When a client disconnects in the middle of a stream, the gateway closes the upstream request and releases its worker slot. Check the worker's counters to see when upstream generation stops.
 
 ## Sub-features
 

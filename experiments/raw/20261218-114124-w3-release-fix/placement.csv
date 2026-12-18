@@ -1,0 +1,3 @@
+worker,gpu_uuid,used_memory_mib
+replica-a,gpu-1,43464
+replica-b,gpu-2,43464

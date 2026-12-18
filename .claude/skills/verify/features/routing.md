@@ -1,6 +1,6 @@
 # Routing across workers
 
-A gateway started with several `--worker` flags spreads requests over them. Each response's `X-Worker-ID` names the worker that served it. With `--policy least-request`, a new request goes to the worker with the fewest requests in flight, and idle workers take turns. `GET /debug/workers` shows the policy and, per worker, its health, requests in flight and finished requests by outcome. The gateway request log includes the configured `policy`, including for requests that finish without a worker. The in-flight count returns to 0 once requests end, whichever way they end.
+A gateway started with several `--worker` flags spreads requests over them. A proxied response's `X-Worker-ID` names the worker that served it. With `--policy least-request`, a new request goes to the worker with the fewest requests in flight, and idle workers take turns. `GET /debug/workers` shows the policy and, per worker, its health, requests in flight and finished requests by outcome. The gateway releases a reservation before the final body message on normal completion and during cleanup on interrupted requests. The request log includes the configured `policy`, including when no worker is available.
 
 ## Sub-features
 
@@ -33,6 +33,6 @@ Preconditions:
 - The launched fleet uses least-request. Round robin's strict a, b, a, b order is covered by `make test`; to drive it, start a separate gateway with `--policy round-robin`.
 - In the burst test, the five request logs per worker record pre-reservation counts 0 through 4. A request that finds no healthy worker still has a routing duration. Static mode has no tracked count, and a request rejected before routing has neither field.
 - `/debug/workers` and `/readyz` exist only on a gateway started with `--worker`. On `$GW` and `$GW_DEAD` (started with `--upstream`) they return `404`.
-- Outcome totals in `/debug/workers` count every finished request since launch, including drives from other recipes. Compare before and after a drive, not absolute values.
+- Outcome totals in `/debug/workers` update during cleanup and count every finished request since launch. Compare snapshots before and after a drive. A slot can be released before its outcome is counted.
 - Hold streams open with `X-Mock-TTFT-Ms` below the 1s idle timeout. A longer silence is cut off by the idle timer (`upstream_idle_timeout`, curl exit 18), which is the timeouts feature, not this one.
 - `GET /v1/models` through the gateway is routed like any other `/v1/*` request and counts in `outcomes` too.

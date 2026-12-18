@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "experiment": "week2-replicas",
+  "run": "20261218-114124-w3-release-fix",
+  "created_utc": "2026-12-18T16:54:09+00:00",
+  "git": {
+    "commit": "f515b3cab75f7acefe88a19a15b8a2c699832265",
+    "dirty": false
+  },
+  "slurm": {
+    "gpus_allocated": "2"
+  },
+  "gpus": [
+    {
+      "name": "NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition",
+      "memory_mib": "97887",
+      "driver": "595.84",
+      "compute_cap": "12.0"
+    },
+    {
+      "name": "NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition",
+      "memory_mib": "97887",
+      "driver": "595.84",
+      "compute_cap": "12.0"
+    }
+  ],
+  "versions": {
+    "vllm": "0.34.0",
+    "torch": "2.14.0+cu130",
+    "transformers": "5.22.2",
+    "nixl": null,
+    "python": "3.12.16"
+  },
+  "gateway_versions": {
+    "python": "3.12.16",
+    "httpx": "0.29.0",
+    "uvicorn": "0.55.0",
+    "uvloop": "0.23.0",
+    "httptools": "0.9.0",
+    "h11": "0.16.0"
+  },
+  "config": {
+    "MODEL": "Qwen/Qwen3-8B",
+    "MODEL_REVISION": "b968826d9c46dd6066d109eabc6255188de91218",
+    "VLLM_ARGS": "--dtype bfloat16 --max-model-len 4096 --max-num-seqs 16 --gpu-memory-utilization 0.45 --enforce-eager --attention-backend TRITON_ATTN --disable-flashinfer-autotune --no-enable-prefix-caching",
+    "VLLM_USE_FLASHINFER_SAMPLER": "0",
+    "NCCL_NET": "Socket"
+  },
+  "params": {
+    "conditions": "A B C",
+    "concurrency": "32",
+    "rounds": "3",
+    "seed": "1",
+    "input_len": "512",
+    "output_len": "128",
+    "bringup_only": "0"
+  }
+}

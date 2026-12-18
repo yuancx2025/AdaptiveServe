@@ -51,9 +51,9 @@ speedup is required. [Plan](docs/plans/week3-prefix-routing.md).
 - [x] Prefix index and `prefix-aware` / `prefix-hash` policies ([0006](docs/decisions/0006-prefix-routing.md))
 - [x] Week 3 Slurm job, shared-prefix workloads, and predicted-versus-counted cache hits in `summarize.py`
 - [x] Predictions recorded before the GPU runs ([Report 03](docs/reports/03-prefix-routing.md))
-- [ ] Least-request vs. round robin re-run on two GPUs with that fix
-- [ ] Uncached prefill cost measured on one GPU
-- [ ] Policy comparison on two GPUs, with predicted hits within 5 points of vLLM's counts
+- [x] Least-request vs. round robin re-run on two GPUs with that fix
+- [x] Uncached prefill cost measured on one GPU
+- [x] Policy comparison on two GPUs. All 54 replica comparisons were within 0.63 percentage points of vLLM’s counts ([Report 03](docs/reports/03-prefix-routing.md#gpu-3-matrix))
 
 ## Architecture boundary
 
