@@ -32,7 +32,7 @@ def build_app(proxy: Proxy, router: Router | None = None, monitor: HealthMonitor
                 else:
                     await _plain(send, 503, b"no healthy worker\n")
             elif get and path == "/debug/workers" and router is not None:
-                body = json.dumps({"policy": router.name, "workers": router.registry.snapshot()}).encode()
+                body = json.dumps(router.snapshot()).encode()
                 await _respond(send, 200, b"application/json", body)
             elif path.startswith("/v1/"):
                 await proxy(scope, receive, send)

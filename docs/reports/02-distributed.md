@@ -222,16 +222,15 @@ requests 319/321, 319/321 and 324/316, where round robin split them exactly
 320/320. So at times one engine held a 17th request in its queue while the
 other had a free slot.
 
-One untested hypothesis: the gateway releases a reservation only after it
-has relayed `[DONE]` and read the end of the upstream response, but
-`vllm bench serve` sends its next request as soon as it reads `[DONE]`. If
-the gateway routes that request before the release, least-request sees both
-workers at 16, breaks the tie by rotation, and may pick the engine with no
-free slot. Round robin ignores the counts, so it is unaffected. To test it,
-rebuild each request's start time from a C run's gateway log (log time minus
-`duration_ms`) and count the requests in flight at each start. A start that
-finds 32 already in flight means a reservation outlived its request. Weeks 3
-and 4 route on these same counts, so the answer matters beyond this table.
+The likely cause is a gateway bug, fixed on December 15 after these runs. The
+gateway released a reservation only after sending the client the end of the
+response, so the client's next request could be routed while its last one
+still counted. Least-request then sees both workers at 16, breaks the tie by
+rotation, and may pick the engine with no free slot. Round robin ignores the
+counts, so it is unaffected. The samples above show the stale counts: with 32
+clients, three 1 Hz samples found 41, 34 and 33 requests in flight at the
+gateway. That this explains the throughput gap is not yet shown; it needs a
+re-run of B and C with the fix ([0005](../decisions/0005-routing-state.md)).
 
 At concurrency 64, the gateway used 29–30% of one core at p95 and peaked
 at 33%, below the CPU threshold in the predictions.
@@ -463,7 +462,7 @@ steady-state performance comparisons.
 
 ## Open questions for Weeks 3 and 4
 
-- Does least-request act on reservations that outlive their requests (C vs.
+- Does releasing reservations earlier close the least-request gap (C vs.
   B above)? Week 3's prefix-aware routing falls back to load, so stale
   counts would affect it too.
 - In H2, least-request sent 64% of requests to the 16-slot replica because

@@ -40,23 +40,26 @@ def test_starts_unknown_and_empty() -> None:
     ]
 
 
-def test_reserve_and_release_count_outcomes() -> None:
+def test_release_and_outcomes_are_counted_apart() -> None:
     reg = Registry(workers("a"))
     a = reg.states[0]
     reg.reserve(a)
     reg.reserve(a)
     assert a.in_flight == 2
-    reg.release("a", Outcome.OK)
-    reg.release("a", Outcome.CLIENT_CANCELLED)
-    assert a.in_flight == 0
-    assert a.outcomes == {"ok": 1, "client_cancelled": 1}
+    reg.release("a")
+    assert (a.in_flight, a.outcomes) == (1, {})
+    reg.record_outcome("a", Outcome.OK)
+    assert (a.in_flight, a.outcomes) == (1, {"ok": 1})
+    reg.release("a")
+    reg.record_outcome("a", Outcome.CLIENT_CANCELLED)
+    assert (a.in_flight, a.outcomes) == (0, {"ok": 1, "client_cancelled": 1})
 
 
 @pytest.mark.parametrize(("worker_id", "msg"), [("a", "without a reservation"), ("nope", "unknown worker")])
 def test_bad_release_is_logged_and_clamped(caplog, worker_id: str, msg: str) -> None:
     reg = Registry(workers("a"))
     with caplog.at_level(logging.ERROR, logger="gateway.registry"):
-        reg.release(worker_id, Outcome.OK)  # must not raise
+        reg.release(worker_id)  # must not raise
     assert reg.states[0].in_flight == 0
     assert len(caplog.records) == 1 and msg in caplog.records[0].getMessage()
 
@@ -115,7 +118,7 @@ def test_health_change_keeps_in_flight() -> None:
     reg.reserve(a)
     reg.record_probe("a", False, "down")
     assert (a.health, a.in_flight) == (Health.DOWN, 1)
-    reg.release("a", Outcome.OK)  # the request that was already running still ends normally
+    reg.release("a")  # the request that was already running still ends normally
     assert a.in_flight == 0
 
 

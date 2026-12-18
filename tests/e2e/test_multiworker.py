@@ -9,6 +9,7 @@ in-flight count is back to 0, so no path leaks a reservation.
 from __future__ import annotations
 
 import logging
+import random
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
@@ -17,9 +18,10 @@ import pytest
 
 from gateway.app import build_app
 from gateway.health import HealthMonitor
+from gateway.kvindex import BLOCK_BYTES, PrefixIndex
 from gateway.proxy import Config, Proxy, StaticPicker, Worker
 from gateway.registry import Registry
-from gateway.router import Router
+from gateway.router import Affinity, Router
 from mockworker import Config as MockConfig
 from mockworker import Server as MockServer
 from tests.conftest import running, wait_for
@@ -46,9 +48,12 @@ def mock(ttft: float = 0.01, itl: float = 0.005) -> MockServer:
     return MockServer(MockConfig(ttft=ttft, itl=itl))
 
 
-def gateway(serve, policy: str, upstreams: dict[str, str], interval: float = 0.05) -> str:
+def gateway(
+    serve, policy: str, upstreams: dict[str, str], interval: float = 0.05, index_blocks: int = 0, load_gap: int = 8
+) -> str:
     registry = Registry([Worker(i, httpx.URL(u)) for i, u in upstreams.items()], fail_threshold=2)
-    router = Router(registry, policy)
+    index = PrefixIndex(upstreams, index_blocks * BLOCK_BYTES) if index_blocks else None
+    router = Router(registry, policy, index, Affinity(load_gap=load_gap))
     monitor = HealthMonitor(registry, interval=interval, timeout=0.5)
     return serve(build_app(Proxy(Config(), router), router, monitor))
 
@@ -199,3 +204,46 @@ def test_static_gateway_has_no_worker_endpoints(serve, path: str) -> None:
     proxy = Proxy(Config(), StaticPicker(Worker("w0", httpx.URL(serve(mock(), lifespan="off")))))
     gw = serve(build_app(proxy))
     assert httpx.get(gw + path, trust_env=False).status_code == 404
+
+
+# --- Prefix-aware routing, in front of mocks with a prefix cache
+
+
+@pytest.mark.parametrize("policy", ["least-request", "prefix-aware"])
+def test_predicted_hits_match_the_workers_caches(serve, policy: str) -> None:
+    """Ten prefixes of 8 blocks do not fit one worker's 48-block cache, but do
+    fit both. One request at a time, the index must agree exactly with what
+    the workers count, whether or not the policy uses it."""
+    mocks = {i: MockServer(MockConfig(ttft=0, itl=0, cache_blocks=48)) for i in "ab"}
+    gw = gateway(serve, policy, {i: serve(m, lifespan="off") for i, m in mocks.items()}, index_blocks=48)
+    rng = random.Random(1)
+    with httpx.Client(trust_env=False) as client:
+        for n in range(100):
+            prompt = f"{rng.randrange(10)}" * 8 * BLOCK_BYTES + f"question {n}"
+            assert client.post(gw + "/v1/completions", json={"prompt": prompt, "max_tokens": 1}).status_code == 200
+    after = drained(gw)
+    predicted = {i: w["prefix"]["matched_bytes"] for i, w in after.items()}
+    assert predicted == {i: m.cache.hit_tokens * 4 for i, m in mocks.items()}
+    share = sum(predicted.values()) / sum(w["prefix"]["prompt_bytes"] for w in after.values())
+    if policy == "prefix-aware":
+        assert share > 0.85, share  # 90 of 100 requests can hit
+    else:
+        assert share < 0.7, share
+
+
+def test_hot_prefix_spills_over_at_the_load_gap(serve) -> None:
+    mocks = {i: serve(MockServer(MockConfig(ttft=0.01, itl=0.005, cache_blocks=100)), lifespan="off") for i in "ab"}
+    gw = gateway(serve, "prefix-aware", mocks, index_blocks=100, load_gap=2)
+    body = {"prompt": "p" * 8 * BLOCK_BYTES, "max_tokens": 2, "stream": True}
+
+    def held() -> int:
+        r = httpx.post(gw + "/v1/completions", json=body, headers={"X-Mock-TTFT-Ms": "1000"}, trust_env=False)
+        return r.status_code
+
+    with ThreadPoolExecutor(6) as pool:
+        runs = [pool.submit(held) for _ in range(6)]
+        wait_for(lambda: sum(w["in_flight"] for w in workers(gw).values()) == 6)
+        assert {i: w["in_flight"] for i, w in workers(gw).items()} == {"a": 3, "b": 3}
+        assert [r.result() for r in runs] == [200] * 6
+    reasons = {i: w["prefix"]["reasons"] for i, w in drained(gw).items()}
+    assert reasons["a"]["no_match"] == 1 and reasons["b"]["load"] == 1, reasons

@@ -232,6 +232,9 @@ class Lifecycle:
     status: int | None = None  # status line the client got
     task_cancelled: bool = False  # CancelledError reached the caller
     ended_when_closed: int | None = None  # stream_end calls when aclose() returned (shutdown case)
+    # Slots held when the client was handed the end of the response: from here
+    # on it can send its next request. None if it never saw the end.
+    in_flight_at_end: int | None = None
     # Snapshot taken inside stream_end:
     pending_tasks: list[str] = field(default_factory=list)
     open_upstream_responses: int = 0
@@ -245,12 +248,13 @@ async def _run(
     headers: list[tuple[bytes, bytes]],
     disconnect_after: int | None,
     block_send: bool,
+    block_end: bool,
     cancel_after_first_chunk: bool,
 ) -> Lifecycle:
     """One request through the proxy. body=None: the client never finishes
     sending it. disconnect_after: the client hangs up after this many body
     chunks (0: right after the status line). block_send: the client stops
-    reading at the first body chunk."""
+    reading at the first body chunk. block_end: it stops at the final message."""
     out = Lifecycle()
     main = asyncio.current_task()
     responses: list[httpx.Response] = []
@@ -296,7 +300,12 @@ async def _run(
             out.status = msg["status"]
             if disconnect_after == 0:
                 gone.set()
-        elif msg.get("body"):
+            return
+        if not msg.get("more_body"):
+            out.in_flight_at_end = sum(w.in_flight for w in router.registry.states)
+            if block_end:
+                await asyncio.Event().wait()
+        if msg.get("body"):
             chunks += 1
             first_chunk.set()
             if block_send:
@@ -347,6 +356,7 @@ class Case:
     no_body: bool = False
     disconnect_after: int | None = None
     block_send: bool = False
+    block_end: bool = False
     cancel_after_first_chunk: bool = False
 
 
@@ -372,6 +382,15 @@ LIFECYCLE_CASES = [
     Case("disconnect_in_prefill", Outcome.CLIENT_CANCELLED, True, 200, mock_headers=SLOW_PREFILL, disconnect_after=0),
     Case("disconnect_in_decode", Outcome.CLIENT_CANCELLED, True, 200, disconnect_after=3),
     Case("client_write_timeout", Outcome.CLIENT_WRITE, True, 200, cfg={"write_timeout": 0.2}, block_send=True),
+    Case(
+        "client_write_timeout_at_the_end",
+        Outcome.CLIENT_WRITE,
+        True,
+        200,
+        cfg={"write_timeout": 0.2},
+        max_tokens=3,
+        block_end=True,
+    ),
     Case("request_task_cancelled", Outcome.CANCELLED, True, 200, cancel_after_first_chunk=True),
 ]
 
@@ -394,6 +413,15 @@ def test_request_lifecycle(serve, case: Case) -> None:
             raise RuntimeError("bug in policy")
 
         router._policy = broken
+    releases = 0
+    router_release = router.release
+
+    def counted_release(rs: RequestState) -> None:
+        nonlocal releases
+        releases += 1
+        router_release(rs)
+
+    router.release = counted_release  # type: ignore[method-assign]
     body = json.dumps({"model": "mock", "stream": case.stream, "max_tokens": case.max_tokens}).encode()
     headers = [(k.lower().encode(), v.encode()) for k, v in case.mock_headers.items()]
 
@@ -405,6 +433,7 @@ def test_request_lifecycle(serve, case: Case) -> None:
             headers=headers,
             disconnect_after=case.disconnect_after,
             block_send=case.block_send,
+            block_end=case.block_end,
             cancel_after_first_chunk=case.cancel_after_first_chunk,
         )
     )
@@ -419,7 +448,10 @@ def test_request_lifecycle(serve, case: Case) -> None:
     assert got.task_cancelled == case.cancel_after_first_chunk, "CancelledError must reach the caller, and only then"
     if case.cancel_after_first_chunk:
         assert got.ended_when_closed == 1, "aclose() returned before the cancelled request ended"
-    # Release: each call counts one outcome, so a double release shows as 2.
+    # A client may send its next request as soon as it sees the end of this
+    # one, so the slot must be free by then or the next pick counts it twice.
+    assert got.in_flight_at_end in (None, 0), "the client saw the end while its slot was still held"
+    assert releases == int(case.picked), f"released {releases} times"
     w0 = registry.states[0]
     assert w0.in_flight == 0, "reservation leaked"
     assert w0.outcomes == ({str(case.outcome): 1} if case.picked else {}), w0.outcomes

@@ -4,9 +4,9 @@ This directory is the maintained source for verifying the gateway's user-facing 
 
 ## Baseline preconditions
 
-- A stack launched by `verify.sh launch` in this run, with `state.env` sourced (`$GW`, `$GW_DEAD`, `$GW_FLEET`, `$MOCK`, `$MOCK_B`, `$RUN_DIR`).
+- A stack launched by `verify.sh launch` in this run, with `state.env` sourced (`$GW`, `$GW_DEAD`, `$GW_FLEET`, `$GW_PREFIX`, `$MOCK`, `$MOCK_B`, `$RUN_DIR`).
 - `verify.sh doctor "$RUN_DIR"` printed no `FAIL`.
-- Default launch settings: idle timeout 1s, request cap 4s, mock A TTFT 50ms and ITL 10ms, mock B TTFT 100ms and ITL 30ms; `$GW_FLEET` uses least-request and probes every 200ms with a threshold of 2. Recipes that depend on these values say so.
+- Default launch settings: idle timeout 1s, request cap 4s, mock A TTFT 50ms and ITL 10ms, mock B TTFT 100ms and ITL 30ms; `$GW_FLEET` uses least-request and probes every 200ms with a threshold of 2; `$GW_PREFIX` is the same with prefix-aware routing and a load gap of 3; both mocks cache 200 prompt blocks of 256 bytes and add 5ms of TTFT per uncached block. Recipes that depend on these values say so.
 
 ## Driving conventions
 
@@ -35,4 +35,5 @@ Each feature file has an H1 and one paragraph on the user-visible behavior, then
 - [Upstream failures and bad requests](./upstream-failures.md): a worker crash truncates the stream, a down worker is 502, an oversized body is 413.
 - [Request IDs](./request-ids.md): `X-Request-ID` is kept or replaced, echoed, forwarded and logged, along with `X-Worker-ID`.
 - [Routing across workers](./routing.md): `X-Worker-ID` names the routed worker, least-request balances load, and `/debug/workers` shows in-flight requests returning to 0.
+- [Prefix-aware routing](./prefix-routing.md): requests that share a prompt prefix return to the worker that has it cached, unless that worker is too busy.
 - [Worker health and readiness](./health.md): a worker that fails its health checks gets no new requests until it recovers; `/readyz` is 503 when no worker is up.

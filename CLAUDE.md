@@ -15,11 +15,11 @@ The gateway moved from Go to Python on Dec 6, 2026
 (docs/decisions/0004-python-gateway.md). The Go version is the tag
 `go-gateway-v0.1`.
 
-Current week: **Week 2** (gate: two real TP=1 vLLM replicas on separate GPUs
-behind the gateway, routed by round robin and least-request, with routing
-state checked against what the engines report, failure drills on real vLLM,
-and a reproducible one-vs-two-replica comparison). The Week 2 checklist is in
-the README. Weeks 3–8 are in the README roadmap. Don't build later-week
+Current week: **Week 3** (gate: approximate prefix-aware routing on two real
+replicas, with the gateway's predicted cache hits checked against what vLLM
+counts, and least-request compared with prefix-aware routing on three
+workloads). The plan is docs/plans/week3-prefix-routing.md and the checklist
+is in the README. Weeks 4–8 are in the README roadmap. Don't build later-week
 features unless asked.
 
 ## Commands
@@ -86,11 +86,19 @@ features unless asked.
 - **Routing state** (`gateway/registry.py`, `gateway/router.py`, ADR 0005).
   `Picker.pick()` selects and reserves, with the reservation as its last step
   and no `await` anywhere in it (that is what makes it atomic). The proxy
-  releases through `Picker.release()` exactly when `rs.worker` is set, first
-  thing in `_finish`; nothing else releases. `Registry.release` never raises:
-  an unknown worker or an underflow is logged and clamped. Health changes
+  frees the slot through `Proxy._release()`, once per reservation, before the
+  client can see the end of the response; `_finish` catches requests that were
+  cut short. Outcomes are counted separately (`Picker.record`), in `_finish`.
+  `Registry.release` never raises: an unknown worker or an underflow is logged
+  and clamped. Health changes
   never reset in-flight counts. Registry state is only touched on the event
   loop, never from threads (tests read it through `/debug/workers`).
+
+- **Prefix index** (`gateway/kvindex.py`, ADR 0006). Same ownership as the
+  registry: event loop only, no `await`. `Picker.pick()` records the prompt in
+  the index before it reserves, and the reservation stays last. Reading a
+  prompt never raises and is bounded in size. Never log prompt text or block
+  keys.
 
 ## Data and privacy rules
 
@@ -99,7 +107,11 @@ features unless asked.
 - Never commit `deploy/slurm/site.env`, tokens, usernames, hostnames, node
   names or cluster paths. Put cluster-specific values in site.env.
 - Every benchmark run writes `manifest.json` (git commit, versions, GPU, model
-  revision, params). Vary `--seed` between repeated runs to avoid prefix-cache hits.
+  revision, params).
+- Cache state is part of every benchmark's setup. When the cache is not what is
+  being measured, vary `--seed` between runs so no run replays another's
+  prompts. When it is (Week 3 on), reset both engines' caches before each run
+  and give paired runs the same seed.
 - Report negative and neutral results honestly; label simulated (mock) results
   as simulated.
 

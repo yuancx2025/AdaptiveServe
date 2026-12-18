@@ -94,6 +94,11 @@ saw wider first-token latency tails.
   queried tokens (48.0%) over the run, including warmup. The cases reused one
   server and the same seed, so the observed first-token delays reflect both
   prefill work and cache reuse.
+- **The prompt-length table is not an uncached prefill curve** (added December
+  15). With one seed, each prompt began with the previous row's prompt, which
+  was still cached: the 3,072-token requests had about 2,048 tokens cached.
+  Replaying prompts this way would give 219,520 hits, and vLLM counted 218,816.
+  Do not use this table to size prefill.
 - Each point was run once. The prompt-length p95 values have 20 observations
   per point. The workload uses synthetic prompts and a fixed output length.
 - The test covers stock vLLM in eager mode on one GPU. Its measurements apply

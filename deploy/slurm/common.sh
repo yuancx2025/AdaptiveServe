@@ -478,3 +478,54 @@ bringup_replicas() {
     stop_gateway
   done
 }
+
+# --- Week 3: prefix caches that start every run empty
+
+# reset_caches URL...: empties each replica's prefix cache. The endpoint exists
+# only with VLLM_SERVER_DEV_MODE=1, which is acceptable here because replicas
+# listen on loopback. vLLM refuses while requests are running, so this retries
+# for 30 s. It fails rather than let a run start with a warm cache.
+reset_caches() {
+  local url reply start=$SECONDS
+  for url in "$@"; do
+    until reply=$(curl -fsS -X POST "$url/reset_prefix_cache") && [[ ${reply//[[:space:]]/} == '{"success":true}' ]]; do
+      if (( SECONDS - start > 30 )); then
+        echo "could not empty the prefix cache of $url: ${reply:-no answer}" >&2
+        return 1
+      fi
+      sleep 1
+    done
+  done
+}
+
+# prefix_check: one long prompt four times through a prefix-aware gateway. All
+# four must reach the same worker, and that worker's vLLM must count cache
+# hits. Proves that caching is on and that the gateway follows it.
+prefix_check() {
+  local name=bringup-prefix-aware prompt i worker first=""
+  prompt=$(printf 'The same long beginning, sent again and again. %.0s' {1..200})
+  route_snapshot "$name-before"
+  for i in 1 2 3 4; do
+    worker=$(curl -fsS -D - -o /dev/null "$GW/v1/completions" -H 'Content-Type: application/json' \
+      -d "{\"model\": \"$MODEL\", \"prompt\": \"$prompt\", \"max_tokens\": 4}" \
+      | tr -d '\r' | awk -F': ' 'tolower($1) == "x-worker-id" { print $2 }')
+    echo "$name,$i,$worker" >>routing-check.csv
+    first=${first:-$worker}
+    if [[ -z $worker || $worker != "$first" ]]; then
+      echo "$name: request $i went to '$worker', the first to '$first'" >&2
+      return 1
+    fi
+  done
+  route_snapshot "$name-after"
+  python - "routes/$name-before.json" "routes/$name-after.json" "$first" <<'PYTHON'
+import json
+import sys
+
+before, after = ({w["id"]: w for w in json.load(open(p))["workers"]}[sys.argv[3]] for p in sys.argv[1:3])
+hits, queries = (after["engine_cache"][k] - before["engine_cache"][k] for k in ("hit_tokens", "query_tokens"))
+if not hits:
+    raise SystemExit("vLLM counted no prefix-cache hits: is prefix caching on?")
+matched, sent = (after["prefix"][k] - before["prefix"][k] for k in ("matched_bytes", "prompt_bytes"))
+print(f"prefix check: {sys.argv[3]}, predicted {matched / sent:.1%} cached, vLLM counted {hits / queries:.1%}")
+PYTHON
+}

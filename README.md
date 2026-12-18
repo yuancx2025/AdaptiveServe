@@ -39,6 +39,22 @@ comparison.** No speedup is required.
 - [x] [Report 02](docs/reports/02-distributed.md): measured one-versus-two replica and routing-policy comparisons, direct-versus-gateway overhead, and failure evidence
 - [x] Sanitized raw evidence for the [replica sweep](experiments/raw/week2-replicas/), [policy and failure drills](experiments/raw/week2-drills/), and [gateway overhead](experiments/raw/week2-overhead/)
 
+## Week 3 milestone (Dec 14 – Dec 20, 2026)
+
+Gate: **approximate prefix-aware routing on two real replicas, with the
+gateway's predicted cache hits checked against what vLLM counts, and
+least-request compared with prefix-aware routing on three workloads.** No
+speedup is required. [Plan](docs/plans/week3-prefix-routing.md).
+
+- [x] Worker slots freed before the client sees the end of a response ([0005](docs/decisions/0005-routing-state.md))
+- [x] Mock worker with a prefix cache, so cache routing can be tested without a GPU
+- [x] Prefix index and `prefix-aware` / `prefix-hash` policies ([0006](docs/decisions/0006-prefix-routing.md))
+- [x] Week 3 Slurm job, shared-prefix workloads, and predicted-versus-counted cache hits in `summarize.py`
+- [x] Predictions recorded before the GPU runs ([Report 03](docs/reports/03-prefix-routing.md))
+- [ ] Least-request vs. round robin re-run on two GPUs with that fix
+- [ ] Uncached prefill cost measured on one GPU
+- [ ] Policy comparison on two GPUs, with predicted hits within 5 points of vLLM's counts
+
 ## Architecture boundary
 
 ```
@@ -99,8 +115,14 @@ curl -s localhost:8080/debug/workers   # per worker: health, requests in flight,
 curl -s -o /dev/null -w '%{http_code}\n' localhost:8080/readyz   # 200 while any worker is up, else 503
 ```
 
+To follow each worker's prefix cache, add `--policy prefix-aware
+--prefix-index-bytes N`, where N is about four times a replica's KV cache size
+in tokens. Start the mocks with `--cache-blocks 3000 --prefill-per-block 5ms` to
+see the effect without a GPU.
+
 `--upstream` (one worker, no health checks) and `--worker` (repeatable, with
-`--policy round-robin|least-request` and `--health-*` flags) can't be mixed.
+`--policy round-robin|least-request|prefix-aware|prefix-hash`, `--affinity-*` and
+`--health-*` flags) can't be mixed.
 `/readyz` and `/debug/workers` exist only with `--worker`.
 
 ## Running on the cluster
@@ -123,11 +145,12 @@ process on one event loop, so that is where its limit shows first.
 |---|---|
 | `gateway/` | `python -m gateway`; `proxy.py`: streaming ASGI copy loop, timeouts, hooks |
 | `gateway/registry.py`, `router.py`, `health.py` | Week 2: worker health and in-flight state, RR / least-request, health probes |
-| `gateway/kvindex`, `admission`, `metrics` | Weeks 3–6 |
+| `gateway/kvindex.py` | Week 3: which prompt prefixes each worker probably has cached |
+| `gateway/admission`, `metrics` | Weeks 5–6 |
 | `mockworker/` | `python -m mockworker`: CPU fake vLLM (TTFT/ITL knobs, crash injection) |
 | `tests/unit`, `tests/e2e` | per-module tests; gateway + mockworker over real sockets |
 | `learning/` | theory scripts and notes, one folder per topic |
-| `benchmarks/` | run manifests, sanitizer, result summaries, route sampler |
+| `benchmarks/` | run manifests, sanitizer, result summaries, route sampler, shared-prefix workloads, simulator |
 | `deploy/slurm/` | sbatch scripts; site values in gitignored `site.env` |
 | `experiments/raw/` | sanitized raw results (committed); `runs/` stays local |
 | `docs/decisions/` | short decision records |

@@ -20,6 +20,13 @@ gateway finished on each worker during the run. Some `vllm bench serve`
 versions send one test request before the measured ones, which adds one to
 these counts; with vLLM 0.34.0 they equal the number of prompts.
 
+If the gateway kept a prefix index (Week 3), three more sets of columns appear:
+predicted_hit_<worker>, the share of prompt bytes the gateway expected that
+worker to have cached; counted_hit_<worker>, the share of prompt tokens vLLM
+found cached; and reason_<reason>, how many requests were routed for each
+reason. A gap of more than 5 points between the two shares is a warning, not a
+rejection: the run is valid, but the report has to explain the gap.
+
 With --expected-runs FILE, require each planned result listed in the job's
 expected-results.csv (name,num_prompts), including its snapshots when --routes
 is used. The plan supplies the prompt count if vLLM omits it.
@@ -51,6 +58,8 @@ DERIVED = ["mean_input_tokens", "mean_output_tokens"]
 # --ignore-eos fixes the output length, but some vLLM versions count output
 # tokens by re-tokenizing the text, which can be off by a token or two.
 LENGTH_TOLERANCE = 0.01
+# Predicted and counted cache-hit shares may differ by this much.
+CACHE_TOLERANCE = 0.05
 
 
 def per_request(data: dict, key: str) -> float | None:
@@ -111,6 +120,42 @@ def route_check(before: dict, after: dict) -> tuple[dict[str, int], list[str]]:
     return routed, problems
 
 
+def cache_check(before: dict, after: dict) -> tuple[dict[str, float], list[str]]:
+    """Predicted and counted hit shares and route reasons between two
+    snapshots, as extra columns, and a warning for each worker where the
+    shares disagree. Empty if the gateway had no prefix index."""
+    start = {w["id"]: w for w in before["workers"]}
+    columns: dict[str, float] = {}
+    reasons: Counter[str] = Counter()
+    warnings: list[str] = []
+    for w in after["workers"]:
+        wid, then = w["id"], start.get(w["id"], {})
+        if "prefix" not in w or "prefix" not in then:
+            continue
+        reasons += Counter(w["prefix"]["reasons"]) - Counter(then["prefix"]["reasons"])
+        predicted = share(w["prefix"], then["prefix"], "matched_bytes", "prompt_bytes")
+        counted = share(w.get("engine_cache", {}), then.get("engine_cache", {}), "hit_tokens", "query_tokens")
+        if predicted is not None:
+            columns[f"predicted_hit_{wid}"] = round(predicted, 4)
+        if counted is not None:
+            columns[f"counted_hit_{wid}"] = round(counted, 4)
+        if predicted is None and counted is None:
+            continue  # the worker served nothing
+        if predicted is None or counted is None:
+            warnings.append(f"{wid}: predicted and counted cache hits cannot be compared")
+        elif abs(predicted - counted) > CACHE_TOLERANCE:
+            warnings.append(f"{wid}: predicted {predicted:.1%} cached, vLLM counted {counted:.1%}")
+    columns.update({f"reason_{k}": v for k, v in sorted(reasons.items())})
+    return columns, warnings
+
+
+def share(after: dict, before: dict, part: str, whole: str) -> float | None:
+    values = [d.get(k) for d in (after, before) for k in (part, whole)]
+    if any(v is None for v in values) or values[1] == values[3]:
+        return None
+    return (values[0] - values[2]) / (values[1] - values[3])
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("results_dir", type=Path)
@@ -148,27 +193,33 @@ def main() -> None:
         if expected and expected_prompts is None and not f.stem.startswith("drill_"):
             problems.append("result was not in the planned matrix")
         routed: dict[str, int] = {}
+        cache: dict[str, float] = {}
         if args.routes:
             before, after = (args.routes / f"{f.stem}-{side}.json" for side in ("before", "after"))
             if before.exists() and after.exists():
-                routed, route_problems = route_check(json.loads(before.read_text()), json.loads(after.read_text()))
+                snapshots = json.loads(before.read_text()), json.loads(after.read_text())
+                routed, route_problems = route_check(*snapshots)
                 problems += route_problems
+                cache, cache_warnings = cache_check(*snapshots)
+                warnings += cache_warnings
                 if expected_prompts is not None and sum(routed.values()) < expected_prompts:
                     problems.append(f"gateway recorded fewer than {expected_prompts} routed requests")
             else:
                 message = "no route snapshots: routing not checked"
                 (warnings if expected_prompts is None else problems).append(message)
-        runs.append((f.stem, data, routed, problems, warnings))
-    worker_ids = list(dict.fromkeys(w for _, _, routed, _, _ in runs for w in routed))
+        runs.append((f.stem, data, routed, cache, problems, warnings))
+    worker_ids = list(dict.fromkeys(w for _, _, routed, *_ in runs for w in routed))
+    cache_columns = sorted({c for _, _, _, cache, *_ in runs for c in cache})
 
     out = open(args.output, "w", newline="") if args.output else sys.stdout
     writer = csv.writer(out)
-    writer.writerow(["name", *COLUMNS, *DERIVED, *(f"routed_{w}" for w in worker_ids)])
+    writer.writerow(["name", *COLUMNS, *DERIVED, *(f"routed_{w}" for w in worker_ids), *cache_columns])
     bad = []
-    for name, data, routed, problems, warnings in runs:
+    for name, data, routed, cache, problems, warnings in runs:
         means = (per_request(data, "total_input_tokens"), per_request(data, "total_output_tokens"))
         derived = ["" if m is None else round(m, 1) for m in means]
-        writer.writerow([name, *(data.get(c, "") for c in COLUMNS), *derived, *(routed.get(w, "") for w in worker_ids)])
+        row = [name, *(data.get(c, "") for c in COLUMNS), *derived]
+        writer.writerow([*row, *(routed.get(w, "") for w in worker_ids), *(cache.get(c, "") for c in cache_columns)])
         for w in warnings:
             print(f"warning: {name}: {w}", file=sys.stderr)
         drill = name.startswith("drill_")
