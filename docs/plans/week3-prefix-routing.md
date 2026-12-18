@@ -205,19 +205,21 @@ parameters, so Week 4 only adds a policy), `common.sh`,
 - [x] Prompts bypass the chat template (`--skip-chat-template`).
 - [x] **Live:** the whole job script runs end to end with stubbed GPU tools and
       two caching mocks.
-- [ ] **Perf:** gateway CPU stays below the 70%-of-one-core limit from Week 2.
-      Only the cluster run can show this.
+- [x] **Perf:** gateway CPU peaked at 34% of one core in the measured GPU-3
+      windows, below the 70% limit from Week 2.
 
 ## GPU-3: Measured comparison and Report 03
 
 - [x] Commit the predictions in Report 03.
 - [x] If GPU-1 disagrees with 0.051 ms per token, add a second prediction table
       (`python -m benchmarks.cache_sim predict --prefill-ms <measured>`).
-- [ ] Bring-up run first, then the matrix: P1–P3 × three policies × 3 rounds (27
-      runs). The simulator expects 70–110 s per run plus startup, so about an
-      hour; the job asks for two.
-- [ ] Report hit share, TTFT, throughput, requests per replica, reason counts and
-      the predicted-versus-counted table. Sanitize, then commit.
+- [x] Complete bring-up and the 27-trial matrix on two GPUs. Slurm job
+      `14305127` finished in 1 hour 6 minutes. All 43,200 requests completed.
+- [x] Report hit share, TTFT, throughput, requests per replica, and routing
+      reasons. Sanitize and commit the evidence.
+- [x] Check every predicted-versus-counted replica pair. All 54 passed the
+      5-percentage-point limit. The worst gap was 0.63 points.
+      [Report 03](../reports/03-prefix-routing.md#gpu-3-matrix)
 
 ## Not this week
 
@@ -226,10 +228,11 @@ parameters, so Week 4 only adds a policy), `common.sh`,
   commits to an approximate index that never copies vLLM's hashes.
 - Chat `messages`, multi-turn traces, retries, admission control.
 
-## Still unproven
+## Questions after the gate
 
-- The prefill cost at low load, until GPU-1.
-- That the stale count caused least-request's 3% loss, until GPU-2.
-- Every simulated number above. The simulator approximates vLLM's scheduling.
-- That the gateway's index matches a real vLLM cache, until GPU-3. So far it has
-  only been compared with the mock's.
+GPU-1 measured the low-load prefill slope. GPU-2 showed near-parity after the
+slot fix, with throughput 0.46% below round robin on average. GPU-3 validated
+aggregate cache estimates for the tested prompts and cache settings. Per-request
+cache accuracy, behavior under open-loop traffic, and other prompt formats
+remain open.
+[Measured results](../reports/03-prefix-routing.md#results)

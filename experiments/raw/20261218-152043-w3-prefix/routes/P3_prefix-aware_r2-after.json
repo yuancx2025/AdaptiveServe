@@ -1,0 +1,59 @@
+{
+  "policy": "prefix-aware",
+  "workers": [
+    {
+      "id": "replica-a",
+      "url": "http://127.0.0.1:31271",
+      "health": "up",
+      "in_flight": 0,
+      "consecutive_failures": 0,
+      "transitions": 1,
+      "last_probe_at": 1797627644.1536236,
+      "last_transition_at": 1797627525.9382281,
+      "outcomes": {
+        "ok": 822
+      },
+      "prefix": {
+        "prompt_bytes": 19333543,
+        "matched_bytes": 17030912,
+        "indexed_blocks": 5433,
+        "reasons": {
+          "no_match": 46,
+          "affinity": 770,
+          "load": 6
+        }
+      },
+      "engine_cache": {
+        "query_tokens": 42300554.0,
+        "hit_tokens": 36388736.0
+      }
+    },
+    {
+      "id": "replica-b",
+      "url": "http://127.0.0.1:31272",
+      "health": "up",
+      "in_flight": 0,
+      "consecutive_failures": 0,
+      "transitions": 1,
+      "last_probe_at": 1797627644.1540341,
+      "last_transition_at": 1797627525.938572,
+      "outcomes": {
+        "ok": 788
+      },
+      "prefix": {
+        "prompt_bytes": 18519815,
+        "matched_bytes": 16109824,
+        "indexed_blocks": 5433,
+        "reasons": {
+          "no_match": 52,
+          "affinity": 729,
+          "load": 7
+        }
+      },
+      "engine_cache": {
+        "query_tokens": 41306823.0,
+        "hit_tokens": 35468096.0
+      }
+    }
+  ]
+}

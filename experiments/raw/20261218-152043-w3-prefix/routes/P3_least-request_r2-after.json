@@ -1,0 +1,51 @@
+{
+  "policy": "least-request",
+  "workers": [
+    {
+      "id": "replica-a",
+      "url": "http://127.0.0.1:31271",
+      "health": "up",
+      "in_flight": 0,
+      "consecutive_failures": 0,
+      "transitions": 1,
+      "last_probe_at": 1797627940.2267013,
+      "last_transition_at": 1797627797.9532564,
+      "outcomes": {
+        "ok": 821
+      },
+      "prefix": {
+        "prompt_bytes": 19306318,
+        "matched_bytes": 15382016,
+        "indexed_blocks": 5433,
+        "reasons": {}
+      },
+      "engine_cache": {
+        "query_tokens": 48498186.0,
+        "hit_tokens": 41686592.0
+      }
+    },
+    {
+      "id": "replica-b",
+      "url": "http://127.0.0.1:31272",
+      "health": "up",
+      "in_flight": 0,
+      "consecutive_failures": 0,
+      "transitions": 1,
+      "last_probe_at": 1797627940.227136,
+      "last_transition_at": 1797627797.9529216,
+      "outcomes": {
+        "ok": 789
+      },
+      "prefix": {
+        "prompt_bytes": 18547040,
+        "matched_bytes": 14439168,
+        "indexed_blocks": 5433,
+        "reasons": {}
+      },
+      "engine_cache": {
+        "query_tokens": 45559111.0,
+        "hit_tokens": 38956736.0
+      }
+    }
+  ]
+}

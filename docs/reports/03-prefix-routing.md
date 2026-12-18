@@ -1,9 +1,11 @@
 # Report 03: Following the prefix cache
 
-**Status: prefill calibration measured. The full routing comparison is pending.** The
-original predictions were recorded on December 15, 2026. They come from a simulator
-(`benchmarks/cache_sim.py`) that runs the gateway's real routing code against
-a model of two vLLM engines.
+**Week 3 gate passed on Duke on December 18, 2026.** All 27 measured trials
+completed. The largest per-replica cache-share error was 0.63 percentage points
+against the 5-point limit. Gateway CPU peaked at 34% of one core against the
+70% limit. The original predictions were recorded on December 15. They come
+from a simulator (`benchmarks/cache_sim.py`) that runs the gateway's real routing
+code against a model of two vLLM engines.
 
 Two questions:
 
@@ -71,10 +73,10 @@ Runs marked * were used to fit it.
 | Cache off, 16 clients * | 783 / 785 | 454 / 438 |
 | Cache on, 16 clients * | 851 / 853 | 157 / 229 |
 
-Throughput is within 1%, including in the runs it was not fitted to. TTFT can
-be off by 60% when requests do not queue, because simulated requests arrive in
-tighter waves than real ones. So trust the throughput predictions and the
-direction of the TTFT predictions, not the TTFT values.
+Throughput is within 1% in this validation set, including the runs held out
+from fitting. TTFT can be off by 60% when requests do not queue, because simulated
+requests arrive in tighter waves than real ones. This gave us more confidence
+in the simulator’s throughput estimates going into the routing comparison.
 
 ## Predictions
 
@@ -119,7 +121,7 @@ before submitting the comparison, and keep this one.
 
 ## Calibration before the routing comparison
 
-The Dec 18 uncached sweep completed 20 requests at each prompt length on one
+The Dec 18 uncached sweep (Slurm job `14304254`) completed 20 requests at each prompt length on one
 RTX PRO 6000 Blackwell Max-Q. vLLM counted 0 hits over 222,720 queried tokens
 across the job, which also included a warm-up and a 512-token throughput cell.
 
@@ -163,7 +165,7 @@ with higher p95 TTFT for prefix-aware.
 
 The five-point GPU-1 fit above uses the [sanitized prefill sweep](../../experiments/raw/20261218-114124-w3-prefill/). Its zero-hit control explains why the earlier cached length sweep understated the cost of long prompts. The slope measures time to first token at concurrency one. The 16-client cache on/off study measures a different operating point, where the engine can batch work across requests.
 
-All nine GPU-2 cells passed validation. The table uses the paired two-replica cells at concurrency 32. Each completed 640 requests of 512 input and 128 output tokens with prefix caching disabled. [Sanitized GPU-2 evidence](../../experiments/raw/20261218-114124-w3-release-fix/)
+All nine GPU-2 cells (Slurm job `14304258`) passed validation. The table uses the paired two-replica cells at concurrency 32. Each completed 640 requests of 512 input and 128 output tokens with prefix caching disabled. [Sanitized GPU-2 evidence](../../experiments/raw/20261218-114124-w3-release-fix/)
 
 | Round | Round robin req/s | Least-request req/s | Least-request change | Round robin p95 TTFT | Least-request p95 TTFT | Sampled peak, both policies |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -175,10 +177,123 @@ Least-request throughput averaged 0.46% below round robin. The third pair missed
 
 ### GPU-3 smoke
 
-The first smoke brought up both replicas and passed the repeated-prefix check. The JSONL benchmark then stopped because `vllm bench serve --dataset-name custom` imports pandas. An isolated dependency directory supplied pandas 3.1.2 for the retry and matrix. Both jobs used the same gateway and vLLM code revision and the existing NumPy 2.3.5. [Initial smoke evidence](../../experiments/raw/20261218-114124-w3-smoke/)
+The first smoke (Slurm job `14304256`) brought up both replicas and passed the repeated-prefix check. The JSONL benchmark then stopped because `vllm bench serve --dataset-name custom` imports pandas. An isolated dependency directory supplied pandas 3.1.2 for the retry and matrix. Both jobs used the same gateway and vLLM code revision and the existing NumPy 2.3.5. [Initial smoke evidence](../../experiments/raw/20261218-114124-w3-smoke/)
 
-The retry completed all 80 requests at 3,264 input and 64 output tokens each. Each replica served 40 requests. The gateway predicted 49.346% and 46.798% cache hits per replica, while vLLM counted 49.412% and 47.059%. [Measured smoke evidence](../../experiments/raw/20261218-151143-w3-smoke/)
+The retry (Slurm job `14305093`) completed all 80 requests at 3,264 input and 64 output tokens each. Each replica served 40 requests. The gateway predicted 49.346% and 46.798% cache hits per replica, while vLLM counted 49.412% and 47.059%. [Measured smoke evidence](../../experiments/raw/20261218-151143-w3-smoke/)
 
 ### GPU-3 matrix
 
-The GPU-3 comparison is pending.
+Slurm job `14305127` completed in 1 hour 6 minutes on two RTX PRO 6000
+Blackwell Max-Q GPUs. Source was pinned to `f515b3c` from PR #13. Both vLLM
+0.34.0 replicas served Qwen3-8B in BF16 with 192,000 cache tokens each.
+All 27 trials passed validation, with **43,200 completions, zero failures,
+and no worker health transitions** during measured runs. Each trial recorded
+1,600 routes at 3,264 input and 64 output tokens per request. The bring-up
+showed repeat affinity, and the measured matrix recorded 164 load-based
+diversions across the three prefix-aware workloads.
+[Manifest](../../experiments/raw/20261218-152043-w3-prefix/manifest.json) · [All 27 results](../../experiments/raw/20261218-152043-w3-prefix/summary.csv) · [Sanitized run evidence](../../experiments/raw/20261218-152043-w3-prefix/)
+
+Throughput and TTFT are arithmetic means of the three trial statistics. The
+TTFT columns average each trial’s p50 and p95 time to first token. They are
+percentiles of individual trials, with equal weight given to each trial.
+
+| Workload | Policy | Requests/s [round range] | p50 TTFT | p95 TTFT |
+| --- | --- | ---: | ---: | ---: |
+| P1 | least-request | 22.51 [22.45–22.58] | 180 ms | 420 ms |
+| | prefix-aware | 23.30 [23.12–23.44] | 102 ms | 560 ms |
+| | prefix-hash | 20.62 [19.47–22.58] | 210 ms | 1,136 ms |
+| P2 | least-request | 12.74 [12.66–12.87] | 809 ms | 1,695 ms |
+| | prefix-aware | 20.01 [19.84–20.26] | 132 ms | 1,078 ms |
+| | prefix-hash | 19.10 [16.85–20.41] | 201 ms | 1,206 ms |
+| P3 | least-request | 17.55 [17.24–17.78] | 339 ms | 1,042 ms |
+| | prefix-aware | 21.32 [21.17–21.40] | 98 ms | 634 ms |
+| | prefix-hash | 16.86 [13.96–20.45] | 667 ms | 1,530 ms |
+
+The routing counts below sum the three rounds for each policy and workload.
+The three reason counts are for affinity, the load-gap override, and no
+usable match. These counters are blank for least-request.
+Prefix-hash records its fixed assignment as affinity even on a cache miss.
+
+| Workload | Policy | Replica a / b | Affinity / load / no match |
+| --- | --- | ---: | ---: |
+| P1 | least-request | 2,400 / 2,400 | — |
+| | prefix-aware | 2,418 / 2,382 | 4,704 / 36 / 60 |
+| | prefix-hash | 2,080 / 2,720 | 4,800 / 0 / 0 |
+| P2 | least-request | 2,400 / 2,400 | — |
+| | prefix-aware | 2,408 / 2,392 | 4,460 / 97 / 243 |
+| | prefix-hash | 2,160 / 2,640 | 4,800 / 0 / 0 |
+| P3 | least-request | 2,416 / 2,384 | — |
+| | prefix-aware | 2,421 / 2,379 | 4,505 / 31 / 264 |
+| | prefix-hash | 3,152 / 1,648 | 4,800 / 0 / 0 |
+
+### Cache and CPU checks
+
+The predicted column divides total matched prompt bytes by total prompt bytes.
+The counted column divides vLLM’s cache-hit tokens by queried tokens. Both
+use counter deltas between the before and after snapshots. The worst-gap
+column uses each of the six individual replica comparisons per condition,
+with full-precision counter deltas.
+
+| Workload | Policy | Predicted share | vLLM hit share | Largest replica gap |
+| --- | --- | ---: | ---: | ---: |
+| P1 | least-request | 91.36% | 91.76% | 0.47 pp |
+| | prefix-aware | 91.84% | 92.24% | 0.58 pp |
+| | prefix-hash | 92.54% | 92.94% | 0.60 pp |
+| P2 | least-request | 61.46% | 61.38% | 0.27 pp |
+| | prefix-aware | 86.93% | 87.37% | 0.53 pp |
+| | prefix-hash | 88.76% | 89.25% | 0.62 pp |
+| P3 | least-request | 80.12% | 80.37% | 0.58 pp |
+| | prefix-aware | 87.89% | 88.27% | 0.61 pp |
+| | prefix-hash | 88.45% | 88.80% | 0.63 pp |
+
+All **54 of 54** pairs met the 5-percentage-point limit. The largest gap
+was 0.627 points on replica b in P3 prefix-hash round 2, where the gateway
+predicted 86.949% and vLLM counted 87.577%. The gateway estimated a lower
+share in 48 of the 54 pairs. The agreement validates the average byte-based
+estimate for these prompts and cache settings. Per-request cache accuracy
+remains open because the snapshots aggregate requests.
+[Per-replica columns for every round](../../experiments/raw/20261218-152043-w3-prefix/summary.csv) · [Counter snapshots](../../experiments/raw/20261218-152043-w3-prefix/routes/)
+
+Gateway CPU peaked at **34% of one core**, in P1 prefix-aware rounds 1 and 3.
+Across 2,883 one-second samples in the 27 measurement windows, pooled p95 was
+30% and the highest individual trial p95 was 32%. All windows had samples.
+The check uses the gateway process’s user and system CPU time and resolves
+one-second intervals. [CPU samples and measurement windows](../../experiments/raw/20261218-152043-w3-prefix/)
+
+### What the comparison shows
+
+- **P1 was a throughput and tail-latency tradeoff.** Prefix-aware throughput
+  was **3.47% higher** than least-request, just outside the original 3% band.
+  Median TTFT improved by 44% while p95 rose by 33%. Least-request was already
+  at 91.76% cache hits because 20 prefixes fit on either replica. Affinity
+  added only 0.47 percentage points of hits. The tail moved in the predicted
+  direction even with nearly even routing totals over the full trial.
+- **P2 was the strongest case for routing by cache.** Prefix-aware throughput
+  rose **57.03%**, with gains of 54.2–60.1% across the three paired rounds.
+  That is close to the recalibrated 58% prediction and above the original 45%.
+  The counted hit share went from 61.38% to 87.37% and p95 TTFT fell 36%.
+  Eighty prefixes exceed one replica’s cache budget. Splitting prefixes
+  across replicas can reduce duplication and eviction, consistent with the
+  jump in hits. Prefix-hash beat prefix-aware in the evenly split first round
+  by 2.34%, then fell 15.06% behind in round 2 when it sent 1,000 of 1,600
+  requests to one replica. The three-round hash average was 4.58% lower.
+- **P3 showed why load matters even with a high hit rate.** Prefix-aware
+  throughput rose **21.46%** versus least-request, above the original 14%
+  and calibrated 18% predictions. Its p95 TTFT fell 39%. Prefix-hash posted
+  88.80% hits, the highest share in the workload, and averaged 20.91% less
+  throughput than prefix-aware and 3.94% less than least-request. In its
+  most skewed round, hash routed 1,264 of 1,600 requests to one replica
+  and finished at 13.96 req/s. Prefix-aware routed 798 and 802 requests in
+  the paired round and finished at 21.40 req/s.
+
+All nine mean throughput values landed within 6% of the recalibrated simulator
+estimates. Absolute tail latency was less predictable. For example, P2
+least-request p95 was 1,695 ms versus the calibrated 995 ms. The results
+support measuring cache hit share, load balance, and latency together. They
+also show why the one-request prefill slope is a useful simulator input.
+Prefill savings under concurrent batching need their own measurement.
+
+This experiment covers two replicas, one engine configuration and prompt
+format, 32 closed-loop clients, and three paired rounds. The gains describe
+that operating point. Open-loop arrival rates, other prompt formats, and
+other cache sizes may shift the balance between saved prefill and queueing.

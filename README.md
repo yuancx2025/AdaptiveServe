@@ -53,7 +53,7 @@ speedup is required. [Plan](docs/plans/week3-prefix-routing.md).
 - [x] Predictions recorded before the GPU runs ([Report 03](docs/reports/03-prefix-routing.md))
 - [x] Least-request vs. round robin re-run on two GPUs with that fix
 - [x] Uncached prefill cost measured on one GPU
-- [ ] Policy comparison on two GPUs, with predicted hits within 5 points of vLLM's counts
+- [x] Policy comparison on two GPUs. All 54 replica comparisons were within 0.63 percentage points of vLLM’s counts ([Report 03](docs/reports/03-prefix-routing.md#gpu-3-matrix))
 
 ## Architecture boundary
 
