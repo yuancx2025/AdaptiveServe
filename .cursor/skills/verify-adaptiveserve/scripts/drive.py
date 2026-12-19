@@ -41,6 +41,16 @@ def evidence_dir(feature: str) -> Path:
     return path
 
 
+def clear_verdict(feature: str) -> None:
+    (evidence_dir(feature) / "verdict.txt").unlink(missing_ok=True)
+
+
+def fail_verdict(feature: str, message: str) -> None:
+    verdict = evidence_dir(feature) / "verdict.txt"
+    if not verdict.is_file():
+        write_text(evidence_dir(feature), "verdict.txt", f"fail\n{message}\n")
+
+
 def state_path() -> Path:
     return run_dir() / "state.json"
 
@@ -425,9 +435,10 @@ def stream_request(chat: bool, request_id: str, headers: dict[str, str], max_tok
 
 
 def drive_stream(chat: bool) -> None:
+    feature = "stream-chat" if chat else "stream"
+    clear_verdict(feature)
     state = require_state()
     gw, _mock = base_urls(state)
-    feature = "stream-chat" if chat else "stream"
     request_id = "verify-stream-chat-1" if chat else "verify-stream-1"
     directory = evidence_dir(feature)
     path, body, headers = stream_request(chat, request_id, {"X-Mock-ITL-Ms": str(STREAM_ITL_MS)}, STREAM_TOKENS)
@@ -487,6 +498,7 @@ def drive_stream(chat: bool) -> None:
 
 
 def drive_health() -> None:
+    clear_verdict("health")
     state = require_state()
     gw, mock = base_urls(state)
     directory = evidence_dir("health")
@@ -517,6 +529,7 @@ def drive_health() -> None:
 
 
 def drive_full() -> None:
+    clear_verdict("full")
     state = require_state()
     gw, _mock = base_urls(state)
     directory = evidence_dir("full")
@@ -580,6 +593,7 @@ def counters(mock: str) -> dict[str, int]:
 
 
 def drive_cancel() -> None:
+    clear_verdict("cancel")
     state = require_state()
     gw, mock = base_urls(state)
     directory = evidence_dir("cancel")
@@ -624,6 +638,7 @@ def read_sse_until(response: httpx.Response, n: int) -> tuple[list[tuple[float, 
 
 
 def drive_crash() -> None:
+    clear_verdict("crash")
     state = require_state()
     gw, mock = base_urls(state)
     directory = evidence_dir("crash")
@@ -676,6 +691,11 @@ def main(argv: list[str]) -> int:
     sub.add_parser("cancel")
     sub.add_parser("crash")
     args = parser.parse_args(argv)
+    feature = None
+    if args.cmd == "stream":
+        feature = "stream-chat" if args.chat else "stream"
+    elif args.cmd in {"health", "full", "cancel", "crash"}:
+        feature = args.cmd
     try:
         if args.cmd == "launch":
             launch()
@@ -694,7 +714,14 @@ def main(argv: list[str]) -> int:
         elif args.cmd == "crash":
             drive_crash()
     except VerifyError as exc:
+        if feature is not None:
+            fail_verdict(feature, str(exc))
         print(f"verify: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        if feature is not None:
+            fail_verdict(feature, f"{type(exc).__name__}: {exc}")
+        print(f"verify: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     return 0
 

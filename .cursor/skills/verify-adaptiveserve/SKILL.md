@@ -87,7 +87,7 @@ These checks run against `mockworker`, not vLLM. A later run on the cluster stil
 
 ## Evidence
 
-Proof is written to `$ADAPTIVESERVE_VERIFY_ROOT/evidence/<feature>/`, default `/tmp/adaptiveserve-verify/evidence/<feature>/`. Each directory gets the request or response the client saw and a `verdict.txt` whose first line is `pass` or `fail`.
+Proof is written to `$ADAPTIVESERVE_VERIFY_ROOT/evidence/<feature>/`, default `/tmp/adaptiveserve-verify/evidence/<feature>/`. Each directory gets the request or response the client saw and a `verdict.txt` whose first line is `pass` or `fail`. A drive deletes the previous `verdict.txt` before it starts. If the drive exits before `_finish` writes a new verdict, the command writes `fail` and the error. A failed rerun does not leave the earlier `pass` in place.
 
 A pass has to show the action and the result:
 
