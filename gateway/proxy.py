@@ -354,6 +354,7 @@ class Proxy:
                     )
                     # aiter_raw: bytes exactly as the worker sent them, never
                     # decompressed or re-chunked.
+                    chunks = 0
                     async for chunk in resp.aiter_raw():
                         if not chunk:
                             continue
@@ -363,6 +364,9 @@ class Proxy:
                                 self.hooks.first_byte(rs)
                         await self._send(send, {"type": "http.response.body", "body": chunk, "more_body": True})
                         rs.bytes += len(chunk)
+                        chunks += 1
+                        if chunks % _YIELD_EVERY_CHUNKS == 0:
+                            await asyncio.sleep(0)  # let other streams run; see _YIELD_EVERY_CHUNKS
                     self._release(rs)  # the worker is done; see Picker.release
                     await self._send(send, {"type": "http.response.body", "body": b"", "more_body": False})
                     rs.outcome = _relayed_outcome(resp.status_code)
@@ -495,6 +499,19 @@ class Proxy:
 # normally been cancelled already, so they end within milliseconds; the bound
 # only stops a stuck one from hanging shutdown.
 _DRAIN_TIMEOUT = 5.0
+
+# The relay gives the event loop back after this many chunks. Without it, a
+# backlog goes out in one task step: a read from the worker takes up to 64 KiB,
+# h11 hands over every chunk in it from memory, and uvicorn's send() returns at
+# once unless the client pushes back. 64 KiB of small SSE events is ~400 chunks:
+# ~20 ms with the loop held in production (~160 ms in the debug-mode test
+# servers), while no other stream moves. A backlog builds when the relay falls
+# behind the worker: a client or network that stalls and then catches up, or a
+# worker that is faster than the relay. The cost is per chunk (~25 us), not per
+# byte, and bytes per step are already capped by the read size, so the bound is
+# a count. 32 chunks is ~1 ms, far below a ~20 ms decode step and the 100 ms
+# test guard; the extra loop turns did not change CPU per chunk measurably.
+_YIELD_EVERY_CHUNKS = 32
 
 
 def _relayed_outcome(status: int) -> Outcome:
