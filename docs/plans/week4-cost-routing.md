@@ -247,6 +247,9 @@ match saves little prefill, so the score already ignores it.
 
 **Predictions (committed before GPU-5), labeled SIMULATED:**
 
+- [x] Simulator: open-loop arrivals, per-request output lengths in
+      `max_tokens`, goodput, P4, `predict --rates --queue-weights --csv`
+      (Dec 20). Closed-loop output for the Week 3 policies is unchanged.
 - [ ] Sweep α ∈ {0.1, 0.2, 0.3, 0.5, 1.0} on P2/P3 at the pilot's rates.
       Choose one α by p95 TTFT on P2 and P3 only, and freeze it. P1 and P4
       then act as held-out checks on that choice.
@@ -264,6 +267,56 @@ match saves little prefill, so the score already ignores it.
 | P1 | With a small α the tail moves toward least-request, fixing Week 3's +33% p95, at under 1 pt of hits |
 | P4 (no reuse, mixed lengths) | Small or no gain over least-request: per-token speed depends on how many requests share a batch, and least-request already balances that count. A null here is a real finding |
 | Low rate | All reasonable policies within noise |
+
+### Preliminary sweep (Dec 20, SIMULATED, before the pilot)
+
+The simulator now runs open loop (W4-3's code is done), so the α grid and the
+rates could be tried before any GPU time. These are **not** the registered
+predictions: those come after GPU-4 freezes the rates. Engine prefill
+0.07256 ms/token (it fit Week 3's measured capacities: P2 prefix-aware 20.0
+req/s measured, 19.7 simulated), SLOs TTFT ≤ 1,000 ms and TPOT ≤ 40 ms, three
+seeds of 1,600 requests.
+
+```bash
+python -m benchmarks.cache_sim predict --prefill-ms 0.07256 --workloads P1 P2 P3 --rates 10 14 17 \
+    --policies round-robin least-request prefix-aware cost-aware --queue-weights 0 0.02 0.05 0.1 0.2 0.3 0.5 1.0
+python -m benchmarks.cache_sim predict --prefill-ms 0.07256 --workloads P4 --rates 3 4 \
+    --policies round-robin least-request prefix-aware cost-aware --queue-weights 0.05 0.1 0.3 1.0
+```
+
+p95 TTFT in ms (share of requests within both SLOs):
+
+| Workload, rate | Least-request | Prefix-aware | α = 0 | α = 0.05 | α = 0.1 | α = 0.2 | α = 0.3 | α = 1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| P2, 14 req/s | – | 2,500 (84%) | 2,421 (86%) | 2,315 (86%) | 2,316 (86%) | 2,603 (84%) | – | – |
+| P2, 17 req/s | 29,469 (0%) | 4,558 (59%) | 4,371 (73%) | 4,171 (74%) | 4,163 (73%) | 4,290 (71%) | 4,659 (62%) | 9,333 (0%) |
+| P3, 14 req/s | – | 671 (96%) | 707 (96%) | 581 (97%) | 587 (97%) | 684 (96%) | – | – |
+| P3, 17 req/s | 4,397 (45%) | 2,103 (81%) | 2,226 (79%) | 1,834 (84%) | 1,820 (84%) | 2,247 (81%) | 2,440 (76%) | 3,278 (61%) |
+| P1, 17 req/s | 1,263 (92%) | 371 (99%) | 472 (99%) | 498 (98%) | 494 (99%) | 401 (99%) | 434 (99%) | 900 (95%) |
+| P4, 4 req/s | 1,480 (91%) | 1,480 (91%) | – | 1,632 (91%) | 1,632 (91%) | – | 1,632 (91%) | 1,632 (91%) |
+
+What it suggests for the pilot and the α choice:
+
+- **α is flat from about 0.02 to 0.1 on P2/P3, and worse from 0.2 up.** The
+  default 0.3 (chosen to copy prefix-aware's gap of 8) is not the best: on P2
+  at 17 req/s it keeps 62% of requests within the SLOs against 73% at 0.1. α
+  = 0 is worse than a small α on P3, because with no load term at all it
+  cannot break ties between two replicas that both hold the prefix. Candidate
+  to freeze: **0.1**, the largest value in the flat region.
+- **The high rate should be lower than the plan guessed.** At 17 req/s (85%
+  of closed-loop capacity) Poisson bursts push even prefix-aware's P2 p95 to
+  4.6 s. Pilot rates around 12–15 for P2/P3 are more informative.
+- **P4 is null, as registered,** and cost-aware's tail is slightly worse than
+  least-request's (1,632 vs 1,480 ms). Without a cache to weigh, α only
+  scales the score, so every α picks the same. Balancing estimated work, not
+  request count, can put more requests on one replica than its 16 sequence
+  slots, and the extra ones wait for a slot.
+- **The P1 hypothesis is not supported here.** Cost-aware's P1 tail is not
+  better than prefix-aware's at 17 req/s. In open loop both are far better
+  than least-request (371 vs 1,263 ms), the reverse of Week 3's closed-loop
+  result, and the simulator does not explain why yet. Treat it as a question
+  for the pilot, not a finding: the simulator's TTFT was up to 60% off in
+  Week 3.
 
 ## W4-4: The Week 4 job
 
