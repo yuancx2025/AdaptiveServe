@@ -82,8 +82,10 @@ ROUTED = ["--worker", "a=http://127.0.0.1:1", "--worker", "b=http://127.0.0.1:2"
         (["--cost-prefill-ms-per-token", "0"], "prefill ms per token must be a positive number"),
         (["--cost-decode-ms-per-token", "inf"], "must be a finite number"),
         (["--cost-bytes-per-token", "four"], "invalid number"),
-        (["--cost-bytes-per-token", "-4"], "bytes per token must be a positive number"),
-        (["--cost-default-output-tokens", "0"], "default output tokens must be at least 1"),
+        (["--cost-bytes-per-token", "-4"], "bytes per token must be at least 1"),
+        (["--cost-bytes-per-token", "1e-310"], "bytes per token must be at least 1"),
+        (["--cost-default-output-tokens", "0"], "default output tokens must be from 1 to"),
+        (["--cost-default-output-tokens", "9" * 400], "default output tokens must be from 1 to"),
         (["--policy", "cost-aware"], "needs --prefix-index-bytes"),
     ],
 )

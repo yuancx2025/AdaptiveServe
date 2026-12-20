@@ -22,7 +22,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from gateway.kvindex import Prompt
+from gateway.kvindex import MAX_OUTPUT_TOKENS, Prompt
 
 
 @dataclass(frozen=True)
@@ -73,16 +73,21 @@ class CostModel:
         positive = {
             "prefill ms per token": self.prefill_ms_per_token,
             "decode ms per token": self.decode_ms_per_token,
-            "bytes per token": self.bytes_per_token,
         }
         for name, value in positive.items():
             if not (math.isfinite(value) and value > 0):
                 raise ValueError(f"cost model {name} must be a positive number, got {value}")
+        # Bounded on both sides like max_tokens, so the score's float
+        # arithmetic cannot overflow (which would fail every pick). A token is
+        # at least one byte of text on average.
+        if not (math.isfinite(self.bytes_per_token) and self.bytes_per_token >= 1):
+            raise ValueError(f"cost model bytes per token must be at least 1, got {self.bytes_per_token}")
         # A queue weight of 0 is allowed: it means follow the cache, ignore load.
         if not (math.isfinite(self.queue_weight) and self.queue_weight >= 0):
             raise ValueError(f"cost model queue weight must be zero or positive, got {self.queue_weight}")
-        if isinstance(self.default_output_tokens, bool) or self.default_output_tokens < 1:
-            raise ValueError(f"cost model default output tokens must be at least 1, got {self.default_output_tokens}")
+        n = self.default_output_tokens
+        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_OUTPUT_TOKENS:
+            raise ValueError(f"cost model default output tokens must be from 1 to {MAX_OUTPUT_TOKENS}, got {n}")
 
     def input_tokens(self, prompt: Prompt) -> int:
         return math.ceil(prompt.size / self.bytes_per_token)

@@ -5,7 +5,7 @@ import math
 import pytest
 
 from gateway.cost import CostModel, Score, Work
-from gateway.kvindex import Prompt
+from gateway.kvindex import MAX_OUTPUT_TOKENS, Prompt
 
 # One byte per token, so the tests can count in tokens.
 EXACT = {"bytes_per_token": 1.0}
@@ -20,12 +20,18 @@ EXACT = {"bytes_per_token": 1.0}
         {"decode_ms_per_token": math.inf},
         {"decode_ms_per_token": 0.0},
         {"bytes_per_token": 0.0},
+        {"bytes_per_token": 0.5},
+        {"bytes_per_token": 1e-310},  # would overflow the estimate on the first pick
         {"bytes_per_token": math.nan},
+        {"bytes_per_token": math.inf},
         {"queue_weight": -0.1},
         {"queue_weight": math.nan},
         {"queue_weight": math.inf},
         {"default_output_tokens": 0},
         {"default_output_tokens": True},
+        {"default_output_tokens": 2.5},
+        {"default_output_tokens": MAX_OUTPUT_TOKENS + 1},
+        {"default_output_tokens": 10**400},  # would overflow the score on the second pick
     ],
 )
 def test_rejects_bad_coefficients(kw: dict) -> None:
