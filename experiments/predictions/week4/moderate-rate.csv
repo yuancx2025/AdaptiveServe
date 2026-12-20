@@ -1,0 +1,5 @@
+workload,traffic,policy,load_gap,queue_weight,seeds,hit,offered_req_s,req_s,p50_ttft,p95_ttft,p50_tpot,goodput,good_share,load,seconds
+P2,rate8,round-robin,,,1,0.6192,8.0,7.7948,89.0911,668.8423,24.093,7.0007,0.8981,0.0,205.2648
+P2,rate8,least-request,,,1,0.6132,8.0,7.7946,136.6366,758.1485,24.1234,7.0297,0.9019,0.0,205.2705
+P2,rate8,prefix-aware,8,,1,0.8894,8.0,7.8031,42.8605,266.7667,17.1431,7.5739,0.9706,0.005,205.0465
+P2,rate8,cost-aware,,0.1,1,0.8929,8.0,7.8032,43.2151,265.8362,17.1197,7.5837,0.9719,0.0013,205.0444

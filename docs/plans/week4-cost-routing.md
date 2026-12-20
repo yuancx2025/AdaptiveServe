@@ -113,16 +113,16 @@ print(inspect.getsource(d.CustomDataset.sample))
 EOF
 ```
 
-- [ ] `--request-rate R --burstiness 1.0` gives Poisson arrivals, and the same
+- [x] `--request-rate R --burstiness 1.0` gives Poisson arrivals, and the same
       `--seed` gives the same arrival times. Read where the client draws the
       gaps and what seeds it. If they are not seeded, every policy gets a
       different schedule, and W4-4 must fix that first.
-- [ ] `--goodput ttft:<ms> tpot:<ms>` syntax and the result-JSON key it writes.
-- [ ] `--random-range-ratio` exists and also varies output length.
-- [ ] Whether `CustomDataset` reads an output length per row. If yes, P5
+- [x] `--goodput ttft:<ms> tpot:<ms>` syntax and the result-JSON key it writes.
+- [x] `--random-range-ratio` exists and also varies output length.
+- [x] Whether `CustomDataset` reads an output length per row. If yes, P5
       (shared prefixes with mixed outputs) needs only a generator flag. If no,
       P5 needs a replay client and moves to the stretch list.
-- [ ] pandas imports (it was missing in Week 3's first smoke run).
+- [x] pandas imports (it was missing in Week 3's first smoke run).
 
 ## W4-1: Work estimate and work ledger
 
@@ -250,12 +250,12 @@ match saves little prefill, so the score already ignores it.
 - [x] Simulator: open-loop arrivals, per-request output lengths in
       `max_tokens`, goodput, P4, `predict --rates --queue-weights --csv`
       (Dec 20). Closed-loop output for the Week 3 policies is unchanged.
-- [ ] Sweep α ∈ {0.1, 0.2, 0.3, 0.5, 1.0} on P2/P3 at the pilot's rates.
+- [x] Sweep α ∈ {0.1, 0.2, 0.3, 0.5, 1.0} on P2/P3 at the pilot's rates.
       Choose one α by p95 TTFT on P2 and P3 only, and freeze it. P1 and P4
       then act as held-out checks on that choice.
-- [ ] One table per workload and rate: hit share, req/s, p50/p95 TTFT, and
+- [x] One table per workload and rate: hit share, req/s, p50/p95 TTFT, and
       goodput for all four policies.
-- [ ] Note where the simulator is weak: Week 3 had throughput within 6% but
+- [x] Note where the simulator is weak: Week 3 had throughput within 6% but
       TTFT up to 60% off. Use it to rank the α values, not to predict absolute
       tail latency.
 
@@ -360,14 +360,16 @@ GRES=$GPU_GRES_2 ROUNDS=1 REQUESTS=400 WORKLOADS="P2 P4" POLICIES="least-request
   RATES_P2="8 12 16 20" RATES_P4="3 4 5 6" deploy/slurm/submit.sh deploy/slurm/week4-cost.sbatch w4-pilot
 ```
 
-- [ ] Bring-up: both replicas on distinct GPUs, 192,000 cache tokens each,
+- [x] Bring-up: both replicas on distinct GPUs, 192,000 cache tokens each,
       repeated-prefix affinity, ledger at 0 after the routing check.
-- [ ] For each rate: did the client keep up? (achieved ÷ offered ≥ 0.98 for a
+- [x] For each rate: did the client keep up? (achieved ÷ offered ≥ 0.98 for a
       stable policy.) Where does each policy's p95 TTFT bend upward?
-- [ ] Pick a **high** rate for P2/P3 near 85% of prefix-aware's capacity
+- [x] Pick a **high** rate for P2/P3 near 85% of prefix-aware's capacity
       (probably 16–18 req/s), a **moderate** rate where every policy is stable
       (probably about 10), and one rate for P4.
-- [ ] Freeze rates, SLOs and α, then commit the predictions.
+- [x] Freeze rates, SLOs and α, then commit the predictions.
+
+Measured GPU-4 pilot evidence and frozen selections: [preregistration](../reports/04-preregistered-predictions.md). Moderate-rate stability remains to be verified in the longer runs.
 
 ## GPU-5: Principal matrix, controls and Report 04
 

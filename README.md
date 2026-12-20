@@ -65,13 +65,15 @@ control run on P1 or P4.** No speedup is required. Week 3's cache-estimate
 (within 5 points of vLLM) and CPU (under 70% of a core) checks must still
 pass. [Plan](docs/plans/week4-cost-routing.md).
 
-- [ ] PRE-1: vLLM 0.34.0 benchmark client checked on the cluster (seeded arrivals, goodput, per-row output length)
+- [x] PRE-1: vLLM 0.34.0 benchmark client checked on the cluster (seeded arrivals, goodput, per-row output length)
 - [x] Work estimate and reserved-work ledger, back to zero on every outcome
 - [x] `cost-aware` policy, `--cost-*` flags ([0007](docs/decisions/0007-cost-aware-routing.md))
-- [ ] Simulator with open-loop arrivals and mixed lengths; α chosen on P2/P3 and frozen; predictions committed
-- [ ] Week 4 Slurm job: open-loop rates, P4, goodput and offered/achieved rate in `summarize.py`
-- [ ] GPU pilot: rates, SLOs and α frozen
+- [x] Simulator with open-loop arrivals and mixed lengths; α chosen on P2/P3 and frozen; predictions committed
+- [x] Week 4 Slurm job: open-loop rates, P4, goodput and offered/achieved rate in `summarize.py`
+- [x] GPU pilot: rates, SLOs and α frozen
 - [ ] Four-policy matrix on P2/P3 plus controls; Report 04
+
+[GPU-4 pilot evidence](experiments/raw/week4-pilot/) · [Frozen GPU-5 design and SIMULATED predictions](docs/reports/04-preregistered-predictions.md). The gate remains open until the real principal and control measurements pass.
 
 ## Architecture boundary
 
