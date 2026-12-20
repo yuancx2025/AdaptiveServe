@@ -3,7 +3,8 @@ registry, a routing policy and the health monitor wired as in production.
 
 Registry state lives on the gateway's server thread, so tests read it only
 through GET /debug/workers. Every test ends with drained(): each worker's
-in-flight count is back to 0, so no path leaks a reservation.
+in-flight count and reserved work are back to 0, so no path leaks a
+reservation or its work.
 """
 
 from __future__ import annotations
@@ -12,11 +13,13 @@ import logging
 import random
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 
 import httpx
 import pytest
 
 from gateway.app import build_app
+from gateway.cost import CostModel
 from gateway.health import HealthMonitor
 from gateway.kvindex import BLOCK_BYTES, PrefixIndex
 from gateway.proxy import Config, Proxy, StaticPicker, Worker
@@ -49,13 +52,20 @@ def mock(ttft: float = 0.01, itl: float = 0.005) -> MockServer:
 
 
 def gateway(
-    serve, policy: str, upstreams: dict[str, str], interval: float = 0.05, index_blocks: int = 0, load_gap: int = 8
+    serve,
+    policy: str,
+    upstreams: dict[str, str],
+    interval: float = 0.05,
+    index_blocks: int = 0,
+    load_gap: int = 8,
+    cost: CostModel | None = None,
+    cfg: Config | None = None,
 ) -> str:
     registry = Registry([Worker(i, httpx.URL(u)) for i, u in upstreams.items()], fail_threshold=2)
     index = PrefixIndex(upstreams, index_blocks * BLOCK_BYTES) if index_blocks else None
-    router = Router(registry, policy, index, Affinity(load_gap=load_gap))
+    router = Router(registry, policy, index, Affinity(load_gap=load_gap), cost)
     monitor = HealthMonitor(registry, interval=interval, timeout=0.5)
-    return serve(build_app(Proxy(Config(), router), router, monitor))
+    return serve(build_app(Proxy(cfg or Config(), router), router, monitor))
 
 
 def workers(gw: str) -> dict[str, dict]:
@@ -65,9 +75,13 @@ def workers(gw: str) -> dict[str, dict]:
 
 
 def drained(gw: str) -> dict[str, dict]:
-    """Waits until no worker has a request in flight; returns the snapshot."""
+    """Waits until no worker has a request in flight; returns the snapshot.
+    A slot and its work are released together, so the work is 0 by then."""
     wait_for(lambda: all(w["in_flight"] == 0 for w in workers(gw).values()))
-    return workers(gw)
+    after = workers(gw)
+    ledger = {i: (w["reserved_prefill_tokens"], w["reserved_decode_tokens"]) for i, w in after.items()}
+    assert ledger == {i: (0, 0) for i in after}, f"reserved work leaked: {ledger}"
+    return after
 
 
 def complete(gw: str, max_tokens: int = 2, headers: dict[str, str] | None = None) -> tuple[int, str | None]:
@@ -189,6 +203,13 @@ def test_crash_mid_stream_truncates_and_releases(serve) -> None:
     assert drained(gw)["a"]["outcomes"] == {"upstream_error": 1}
 
 
+def test_idle_timeout_mid_stream_truncates_and_releases(serve) -> None:
+    gw = gateway(serve, "least-request", {"a": serve(mock(), lifespan="off")}, cfg=Config(idle_timeout=0.2))
+    events, status, err = stream(gw, 10, {"X-Mock-ITL-Ms": "2000"})
+    assert status == 200 and len(events) == 1 and err is not None
+    assert drained(gw)["a"]["outcomes"] == {"upstream_idle_timeout": 1}
+
+
 def test_worker_gone_between_probes_is_502_and_releases(serve) -> None:
     """The worker passed its startup probe, then died before the next one
     (60 s away): the request fails before any byte was sent, with 502."""
@@ -247,3 +268,68 @@ def test_hot_prefix_spills_over_at_the_load_gap(serve) -> None:
         assert [r.result() for r in runs] == [200] * 6
     reasons = {i: w["prefix"]["reasons"] for i, w in drained(gw).items()}
     assert reasons["a"]["no_match"] == 1 and reasons["b"]["load"] == 1, reasons
+
+
+# --- Cost-aware routing, in front of mocks with a prefix cache
+
+
+def caching_mocks(serve) -> dict[str, str]:
+    return {i: serve(MockServer(MockConfig(ttft=0.01, itl=0.005, cache_blocks=200)), lifespan="off") for i in "ab"}
+
+
+def post(gw: str, prompt: str, max_tokens: int) -> str | None:
+    """A streamed completion read to the end. Returns X-Worker-ID."""
+    body = {"model": "mock", "prompt": prompt, "max_tokens": max_tokens, "stream": True}
+    r = httpx.post(gw + "/v1/completions", json=body, trust_env=False, timeout=10)
+    assert r.status_code == 200
+    return r.headers.get("x-worker-id")
+
+
+def hold(stack: ExitStack, client: httpx.Client, gw: str, prompt: str, max_tokens: int) -> str | None:
+    """Opens a stream that stays in prefill (the status line comes first) and
+    returns its X-Worker-ID. Leaving the stack closes it: a client cancel."""
+    body = {"model": "mock", "prompt": prompt, "max_tokens": max_tokens, "stream": True}
+    headers = {"X-Mock-TTFT-Ms": "30000"}
+    r = stack.enter_context(client.stream("POST", gw + "/v1/completions", json=body, headers=headers))
+    assert r.status_code == 200
+    return r.headers.get("x-worker-id")
+
+
+SHARED = "p" * 48 * BLOCK_BYTES  # 3,072 tokens at 4 bytes each, as in Week 3's P2
+
+
+def test_cost_aware_keeps_a_repeated_prefix_on_one_worker(serve) -> None:
+    gw = gateway(serve, "cost-aware", caching_mocks(serve), index_blocks=200)
+    assert {post(gw, SHARED + f" question {n}", 4) for n in range(6)} == {"a"}
+    after = drained(gw)
+    assert after["a"]["prefix"]["reasons"] == {"no_match": 1, "affinity": 5}
+    assert after["b"]["outcomes"] == {}
+
+
+def test_cost_aware_diverts_from_a_busy_cache(serve) -> None:
+    """A long stream on the worker with the cache outweighs what the cache
+    saves (0.3 × 1.27 ms × 1,000 tokens ≈ 381 > 223), so the next request
+    with that prefix goes to the idle worker and pays for its prefill."""
+    gw = gateway(serve, "cost-aware", caching_mocks(serve), index_blocks=200)
+    with httpx.Client(trust_env=False, timeout=10) as client, ExitStack() as stack:
+        assert hold(stack, client, gw, SHARED + " long", 1000) == "a"
+        assert post(gw, SHARED + " short", 4) == "b"
+    after = drained(gw)
+    assert {i: w["prefix"]["reasons"] for i, w in after.items()} == {"a": {"no_match": 1}, "b": {"load": 1}}
+    assert {i: w["outcomes"] for i, w in after.items()} == {"a": {"client_cancelled": 1}, "b": {"ok": 1}}
+
+
+def test_cost_aware_prefers_more_short_streams_to_one_long_one(serve) -> None:
+    """Least-request would send the next request to a (1 in flight, b has 3).
+    Cost-aware compares work: a's one stream may run 2,000 tokens, b's three
+    at most 10 each."""
+    gw = gateway(serve, "cost-aware", caching_mocks(serve), index_blocks=200)
+    with httpx.Client(trust_env=False, timeout=10) as client, ExitStack() as stack:
+        assert [hold(stack, client, gw, "x", n) for n in (2000, 10, 10, 10)] == ["a", "b", "b", "b"]
+        assert {i: w["in_flight"] for i, w in workers(gw).items()} == {"a": 1, "b": 3}
+        assert post(gw, "x", 10) == "b"
+    after = drained(gw)
+    assert {i: w["outcomes"] for i, w in after.items()} == {
+        "a": {"client_cancelled": 1},
+        "b": {"client_cancelled": 3, "ok": 1},
+    }

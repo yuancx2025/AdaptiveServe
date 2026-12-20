@@ -9,13 +9,16 @@ Several workers, health-checked, routed by a policy:
 
 The same, following each worker's prefix cache (192,000 tokens of KV cache):
   python -m gateway --policy prefix-aware --prefix-index-bytes 768000 --worker ... --worker ...
+
+Weighing the cache against each worker's queued work instead of a fixed gap:
+  python -m gateway --policy cost-aware --prefix-index-bytes 768000 --cost-bytes-per-token 7.25 --worker ...
 """
 
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import logging
+import math
 import re
 
 import httpx
@@ -23,6 +26,7 @@ import uvicorn
 
 from gateway.app import build_app
 from gateway.cli import configure_logging, parse_duration, split_listen
+from gateway.cost import CostModel
 from gateway.health import HealthMonitor
 from gateway.kvindex import PrefixIndex
 from gateway.proxy import Config, Picker, Proxy, StaticPicker, Worker
@@ -51,6 +55,17 @@ def parse_base_url(value: str) -> httpx.URL:
     if "@" in authority or "?" in value or "#" in value:
         raise argparse.ArgumentTypeError("worker base URL cannot include credentials, a query or a fragment")
     return url
+
+
+def parse_number(text: str) -> float:
+    """A finite float. float() also accepts 'nan' and 'inf', which no cost coefficient can be."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid number {text!r}") from None
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError(f"must be a finite number, got {text!r}")
+    return value
 
 
 def parse_worker(text: str) -> Worker:
@@ -107,6 +122,43 @@ def main() -> None:
         metavar="N",
         help="prefix policies: ignore shared prefixes shorter than this",
     )
+    cost = CostModel()
+    ap.add_argument(
+        "--cost-prefill-ms-per-token",
+        type=parse_number,
+        default=cost.prefill_ms_per_token,
+        metavar="MS",
+        help="cost-aware: GPU time per uncached prompt token",
+    )
+    ap.add_argument(
+        "--cost-decode-ms-per-token",
+        type=parse_number,
+        default=cost.decode_ms_per_token,
+        metavar="MS",
+        help="cost-aware: GPU time per output token, at a replica's batch size",
+    )
+    ap.add_argument(
+        "--cost-queue-weight",
+        type=parse_number,
+        default=cost.queue_weight,
+        metavar="A",
+        help="cost-aware: how much a worker's queued work counts against its cache\n"
+        "(0 = follow the cache whatever the load; fitted in the simulator)",
+    )
+    ap.add_argument(
+        "--cost-bytes-per-token",
+        type=parse_number,
+        default=cost.bytes_per_token,
+        metavar="B",
+        help="work estimate (every policy): prompt bytes per token; measure it for the workload",
+    )
+    ap.add_argument(
+        "--cost-default-output-tokens",
+        type=int,
+        default=cost.default_output_tokens,
+        metavar="N",
+        help="work estimate (every policy): output tokens assumed when a request has no max_tokens",
+    )
     duration = {"type": parse_duration}
     ap.add_argument("--health-interval", **duration, default=2.0, help="pause after a health probe round")
     ap.add_argument("--health-timeout", **duration, default=1.0, help="deadline for one health probe")
@@ -142,7 +194,14 @@ def main() -> None:
             if args.prefix_index_bytes:
                 index = PrefixIndex([w.id for w in args.worker], args.prefix_index_bytes)
             affinity = Affinity(args.affinity_load_gap, args.affinity_min_match_bytes)
-            router = Router(registry, args.policy, index, affinity)
+            cost = CostModel(
+                prefill_ms_per_token=args.cost_prefill_ms_per_token,
+                decode_ms_per_token=args.cost_decode_ms_per_token,
+                queue_weight=args.cost_queue_weight,
+                bytes_per_token=args.cost_bytes_per_token,
+                default_output_tokens=args.cost_default_output_tokens,
+            )
+            router = Router(registry, args.policy, index, affinity, cost)
         except ValueError as e:
             ap.error(str(e))
         monitor = HealthMonitor(registry, interval=args.health_interval, timeout=args.health_timeout)
@@ -150,8 +209,7 @@ def main() -> None:
         routing = {"policy": router.name, "workers": {w.id: str(w.url) for w in args.worker}}
         if index is not None:
             routing["prefix_index_bytes"] = args.prefix_index_bytes
-        if args.policy in NEEDS_INDEX:
-            routing["affinity"] = dataclasses.asdict(affinity)
+        routing.update(router.config())
     else:
         upstream = args.upstream or httpx.URL(DEFAULT_UPSTREAM)
         picker = StaticPicker(Worker(args.worker_id, upstream))

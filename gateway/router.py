@@ -1,4 +1,4 @@
-"""Worker selection: round robin, least-request, and prefix-aware routing.
+"""Worker selection: round robin, least-request, prefix-aware and cost-aware routing.
 
 A policy is a pure function. It gets the eligible (up) workers, rotated so
 the worker after the last pick comes first, each with how much of the prompt
@@ -13,7 +13,9 @@ record() once the request has ended (docs/decisions/0005-routing-state.md).
 
 With a prefix index, every policy has it consulted and updated, even those
 that ignore it. The cost per request is then the same under each policy, and
-the index can be checked against vLLM under each of them.
+the index can be checked against vLLM under each of them. The same goes for
+the work ledger: every pick reserves its estimated work (gateway.cost), and
+release() frees exactly that, whichever policy chose the worker.
 """
 
 from __future__ import annotations
@@ -21,11 +23,12 @@ from __future__ import annotations
 import hashlib
 from collections import Counter
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from functools import partial
 from typing import Any
 
+from gateway.cost import NO_WORK, CostModel
 from gateway.kvindex import BLOCK_BYTES, PrefixIndex, Prompt, read_prompt
 from gateway.proxy import RequestState, Scope, Selection
 from gateway.registry import Health, Registry, WorkerState
@@ -97,13 +100,35 @@ def prefix_hash(candidates: Sequence[Candidate], prompt: Prompt, affinity: Affin
     return best, Reason.AFFINITY
 
 
+def cost_aware(candidates: Sequence[Candidate], prompt: Prompt, model: CostModel = CostModel()) -> Choice:
+    """Least estimated work: the work already reserved on a worker (scaled by
+    the queue weight) plus this prompt's prefill there after its cached
+    prefix. No thresholds: a short match saves little prefill, so it barely
+    moves the score."""
+    scores = [
+        model.score(c.state.reserved_prefill_tokens, c.state.reserved_decode_tokens, prompt, c.matched_bytes).total
+        for c in candidates
+    ]
+    # min() keeps the first of equal scores, so a tie goes to the next in turn.
+    chosen = candidates[min(range(len(candidates)), key=scores.__getitem__)]
+    longest = max(c.matched_bytes for c in candidates)
+    if longest == 0:
+        return chosen, Reason.NO_MATCH
+    if chosen.matched_bytes < longest:
+        return chosen, Reason.LOAD  # a worker had more cached but more work queued
+    return chosen, Reason.AFFINITY
+
+
 POLICIES: dict[str, Policy] = {
     "round-robin": round_robin,
     "least-request": least_request,
     "prefix-aware": prefix_aware,
     "prefix-hash": prefix_hash,
+    "cost-aware": cost_aware,
 }
-NEEDS_INDEX = {"prefix-aware", "prefix-hash"}
+NEEDS_INDEX = {"prefix-aware", "prefix-hash", "cost-aware"}
+USES_AFFINITY = {"prefix-aware", "prefix-hash"}  # which policies take Affinity, and which take CostModel
+USES_COST = {"cost-aware"}
 
 
 class Router:
@@ -111,7 +136,12 @@ class Router:
     sit between choosing a worker and reserving it."""
 
     def __init__(
-        self, registry: Registry, policy: str, index: PrefixIndex | None = None, affinity: Affinity | None = None
+        self,
+        registry: Registry,
+        policy: str,
+        index: PrefixIndex | None = None,
+        affinity: Affinity | None = None,
+        cost: CostModel | None = None,
     ) -> None:
         if policy not in POLICIES:
             raise ValueError(f"unknown policy {policy!r} (choose from {', '.join(POLICIES)})")
@@ -120,9 +150,15 @@ class Router:
         self.registry = registry
         self.name = policy
         self.index = index
+        # Every policy keeps the work ledger, so every policy has a cost model
+        # (for its bytes per token and default output). Only cost-aware scores with it.
+        self.cost = cost or CostModel()
+        self.affinity = (affinity or Affinity()) if policy in USES_AFFINITY else None
         self._policy = POLICIES[policy]
-        if policy in NEEDS_INDEX:
-            self._policy = partial(self._policy, affinity=affinity or Affinity())
+        if self.affinity is not None:
+            self._policy = partial(self._policy, affinity=self.affinity)
+        elif policy in USES_COST:
+            self._policy = partial(self._policy, model=self.cost)
         self._last = -1  # index in registry.states of the last worker picked
         self._reasons = {s.worker.id: Counter[str]() for s in registry.states}
 
@@ -133,27 +169,35 @@ class Router:
         up = [s for s in rotated if s.health is Health.UP]
         if not up:
             return None
+        # Without an index the prompt is still read, for its size and
+        # max_tokens (the work estimate), but not cut into block keys.
+        prompt = read_prompt(scope.get("path", ""), body, index=self.index is not None)
         if self.index is None:
-            prompt = Prompt()
             candidates = [Candidate(s) for s in up]
         else:
-            prompt = read_prompt(scope.get("path", ""), body)
             candidates = [Candidate(s, self.index.match(s.worker.id, s.transitions, prompt)) for s in up]
         chosen, reason = self._policy(candidates, prompt)
-        worker = chosen.state.worker
-        selection = Selection(worker, chosen.state.in_flight, route_reason=reason)
+        ws = chosen.state
+        work = self.cost.estimate(prompt, chosen.matched_bytes)
+        selection = Selection(ws.worker, ws.in_flight, route_reason=reason, work=work)
+        if self.name in USES_COST:
+            score = self.cost.score(ws.reserved_prefill_tokens, ws.reserved_decode_tokens, prompt, chosen.matched_bytes)
+            selection = replace(selection, score=score)
         if self.index is not None:
-            self.index.record(worker.id, prompt, chosen.matched_bytes)
+            self.index.record(ws.worker.id, prompt, chosen.matched_bytes)
             selection = replace(selection, prompt_bytes=prompt.size, prefix_matched_bytes=chosen.matched_bytes)
         if reason is not None:
-            self._reasons[worker.id][reason] += 1
-        self._last = states.index(chosen.state)
-        self.registry.reserve(chosen.state)  # last: nothing after it can fail
+            self._reasons[ws.worker.id][reason] += 1
+        self._last = states.index(ws)
+        self.registry.reserve(ws, work)  # last: nothing after it can fail
         return selection
 
     def release(self, rs: RequestState) -> None:
         if rs.worker is not None:
-            self.registry.release(rs.worker.id)
+            # The work reserved travels with the request, so the release frees
+            # exactly that; no second copy is kept here to drift from it.
+            work = rs.selection.work if rs.selection is not None and rs.selection.work is not None else NO_WORK
+            self.registry.release(rs.worker.id, work)
 
     def record(self, rs: RequestState) -> None:
         if rs.worker is not None:
@@ -165,4 +209,20 @@ class Router:
         if self.index is not None:
             for w in workers:
                 w["prefix"] = {**self.index.snapshot(w["id"]), "reasons": dict(self._reasons[w["id"]])}
-        return {"policy": self.name, "workers": workers}
+        return {"policy": self.name, **self.config(), "workers": workers}
+
+    def config(self) -> dict[str, Any]:
+        """The routing settings that apply to this policy, for the startup
+        log and /debug/workers: prefix policies show `affinity`, cost-aware
+        shows its whole `cost` model, and the rest the two settings of the
+        work estimate that their ledger uses."""
+        if self.name in USES_COST:
+            return {"cost": asdict(self.cost)}
+        config: dict[str, Any] = {}
+        if self.affinity is not None:
+            config["affinity"] = asdict(self.affinity)
+        config["work_estimate"] = {
+            "bytes_per_token": self.cost.bytes_per_token,
+            "default_output_tokens": self.cost.default_output_tokens,
+        }
+        return config

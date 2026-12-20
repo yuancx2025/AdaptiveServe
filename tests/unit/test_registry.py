@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 import gateway.registry as registry_module
+from gateway.cost import Work
 from gateway.proxy import Outcome, Worker
 from gateway.registry import Health, Registry
 
@@ -62,6 +63,55 @@ def test_bad_release_is_logged_and_clamped(caplog, worker_id: str, msg: str) -> 
         reg.release(worker_id)  # must not raise
     assert reg.states[0].in_flight == 0
     assert len(caplog.records) == 1 and msg in caplog.records[0].getMessage()
+
+
+def reserved(reg: Registry, i: int = 0) -> tuple[int, int, int]:
+    s = reg.states[i]
+    return s.in_flight, s.reserved_prefill_tokens, s.reserved_decode_tokens
+
+
+def test_work_is_reserved_and_released_with_the_slot() -> None:
+    reg = Registry(workers("a"))
+    a = reg.states[0]
+    reg.reserve(a, Work(100, 64))
+    reg.reserve(a, Work(30, 16))
+    assert reserved(reg) == (2, 130, 80)
+    reg.release("a", Work(100, 64))
+    assert reserved(reg) == (1, 30, 16)
+    reg.release("a", Work(30, 16))
+    assert reserved(reg) == (0, 0, 0)
+
+
+def test_releasing_more_work_than_reserved_clamps_each_counter_and_logs(caplog) -> None:
+    reg = Registry(workers("a"))
+    a = reg.states[0]
+    reg.reserve(a, Work(100, 10))
+    reg.reserve(a, Work(0, 10))
+    with caplog.at_level(logging.ERROR, logger="gateway.registry"):
+        reg.release("a", Work(50, 64))  # decode underflows, prefill does not
+    assert reserved(reg) == (1, 50, 0)
+    assert [r.getMessage() for r in caplog.records] == ["release of more work than reserved"]
+
+
+def test_work_left_with_nothing_in_flight_is_logged_and_cleared(caplog) -> None:
+    """A release that freed less than its reservation would skew every later
+    pick on that worker. Once nothing is in flight, nothing can be reserved."""
+    reg = Registry(workers("a"))
+    reg.reserve(reg.states[0], Work(100, 64))
+    with caplog.at_level(logging.ERROR, logger="gateway.registry"):
+        reg.release("a")  # the bug: released without its work
+    assert reserved(reg) == (0, 0, 0)
+    assert [r.getMessage() for r in caplog.records] == ["work left reserved with nothing in flight"]
+
+
+def test_a_duplicate_release_leaves_the_work_ledger_at_zero(caplog) -> None:
+    reg = Registry(workers("a"))
+    reg.reserve(reg.states[0], Work(100, 64))
+    reg.release("a", Work(100, 64))
+    with caplog.at_level(logging.ERROR, logger="gateway.registry"):
+        reg.release("a", Work(100, 64))
+    assert reserved(reg) == (0, 0, 0)
+    assert [r.getMessage() for r in caplog.records] == ["release without a reservation"]
 
 
 # (start, probe results, threshold) -> (end health, transitions)
@@ -135,6 +185,8 @@ def test_snapshot(monkeypatch) -> None:
             "url": "http://127.0.0.1:8000",
             "health": "up",
             "in_flight": 1,
+            "reserved_prefill_tokens": 0,
+            "reserved_decode_tokens": 0,
             "consecutive_failures": 0,
             "transitions": 1,
             "last_probe_at": 12.0,
@@ -146,6 +198,8 @@ def test_snapshot(monkeypatch) -> None:
             "url": "http://127.0.0.1:8001",
             "health": "unknown",
             "in_flight": 0,
+            "reserved_prefill_tokens": 0,
+            "reserved_decode_tokens": 0,
             "consecutive_failures": 0,
             "transitions": 0,
             "last_probe_at": None,

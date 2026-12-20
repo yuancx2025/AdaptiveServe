@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from gateway.app import build_app
+from gateway.cost import Work
 from gateway.proxy import Config, Hooks, Outcome, Proxy, RequestState, StaticPicker, Worker, _target_url
 from gateway.registry import Registry
 from gateway.router import Router
@@ -235,6 +236,7 @@ class Lifecycle:
     # Slots held when the client was handed the end of the response: from here
     # on it can send its next request. None if it never saw the end.
     in_flight_at_end: int | None = None
+    reserved_work_at_end: int | None = None  # the same for the work ledger: prefill + decode tokens
     # Snapshot taken inside stream_end:
     pending_tasks: list[str] = field(default_factory=list)
     open_upstream_responses: int = 0
@@ -303,6 +305,9 @@ async def _run(
             return
         if not msg.get("more_body"):
             out.in_flight_at_end = sum(w.in_flight for w in router.registry.states)
+            out.reserved_work_at_end = sum(
+                w.reserved_prefill_tokens + w.reserved_decode_tokens for w in router.registry.states
+            )
             if block_end:
                 await asyncio.Event().wait()
         if msg.get("body"):
@@ -422,7 +427,9 @@ def test_request_lifecycle(serve, case: Case) -> None:
         router_release(rs)
 
     router.release = counted_release  # type: ignore[method-assign]
-    body = json.dumps({"model": "mock", "stream": case.stream, "max_tokens": case.max_tokens}).encode()
+    # A prompt, so the router reserves real work (prefill and decode) to release.
+    request = {"model": "mock", "prompt": "word " * 200, "stream": case.stream, "max_tokens": case.max_tokens}
+    body = json.dumps(request).encode()
     headers = [(k.lower().encode(), v.encode()) for k, v in case.mock_headers.items()]
 
     got = asyncio.run(
@@ -451,7 +458,11 @@ def test_request_lifecycle(serve, case: Case) -> None:
     # A client may send its next request as soon as it sees the end of this
     # one, so the slot must be free by then or the next pick counts it twice.
     assert got.in_flight_at_end in (None, 0), "the client saw the end while its slot was still held"
+    assert got.reserved_work_at_end in (None, 0), "the client saw the end while its work was still reserved"
     assert releases == int(case.picked), f"released {releases} times"
     w0 = registry.states[0]
     assert w0.in_flight == 0, "reservation leaked"
+    if case.picked:
+        assert rs.selection is not None and rs.selection.work == Work(250, case.max_tokens), rs.selection
+    assert (w0.reserved_prefill_tokens, w0.reserved_decode_tokens) == (0, 0), "reserved work leaked"
     assert w0.outcomes == ({str(case.outcome): 1} if case.picked else {}), w0.outcomes

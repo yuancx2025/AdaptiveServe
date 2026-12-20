@@ -33,3 +33,7 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.flake8-bugbear]
+# Frozen dataclasses, safe as default arguments.
+extend-immutable-calls = ["gateway.cost.CostModel"]

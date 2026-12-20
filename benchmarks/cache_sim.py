@@ -33,7 +33,7 @@ import httpx
 
 from benchmarks.prefix_workload import sequence
 from gateway.kvindex import PrefixIndex
-from gateway.proxy import Outcome, RequestState, Worker
+from gateway.proxy import Outcome, RequestState, Selection, Worker
 from gateway.registry import Registry
 from gateway.router import POLICIES, Affinity, Router
 from mockworker.prefix_cache import BYTES_PER_TOKEN, PrefixCache
@@ -58,6 +58,7 @@ class Request:
     to_prefill: int = 0
     blocks: list[bytes] | None = None
     first_token: float | None = None
+    selection: Selection | None = None  # kept until it finishes, so release() frees its work
 
 
 class Engine:
@@ -138,7 +139,8 @@ def simulate(
         body = json.dumps({"prompt": prompt.decode()}).encode()
         selection = router.pick({"path": "/v1/completions"}, body)
         assert selection is not None
-        push(now + CLIENT_MS, 0, selection.worker.id, Request(selection.worker, prompt, now, output))
+        request = Request(selection.worker, prompt, now, output, selection=selection)
+        push(now + CLIENT_MS, 0, selection.worker.id, request)
 
     for _ in range(concurrency):
         send(0.0)
@@ -159,7 +161,7 @@ def simulate(
             for r in engine.finish_step(now):
                 assert r.first_token is not None
                 ttfts.append(r.first_token - r.sent)
-                rs = RequestState("", "POST", "", 0, worker=r.worker, outcome=Outcome.OK)
+                rs = RequestState("", "POST", "", 0, worker=r.worker, outcome=Outcome.OK, selection=r.selection)
                 router.release(rs)
                 router.record(rs)
                 send(now)

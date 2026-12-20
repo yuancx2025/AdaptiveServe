@@ -33,6 +33,8 @@ from typing import Any, Protocol
 
 import httpx
 
+from gateway.cost import Score, Work
+
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
 Receive = Callable[[], Awaitable[Message]]
@@ -59,12 +61,16 @@ class Selection:
     prompt_bytes: int | None = None
     prefix_matched_bytes: int | None = None
     route_reason: str | None = None
+    # Set by a picker that keeps a work ledger: the work reserved on the
+    # worker, released from here so exactly that much is freed.
+    work: Work | None = None
+    score: Score | None = None  # set by cost-aware routing: the winner's score
 
 
 class Picker(Protocol):
     """Chooses a worker for a request: StaticPicker, or gateway.router.Router
-    (round-robin, least-request, prefix-aware). Prefix-aware routing is why
-    the already-read body is passed in. All methods run on the event
+    (round-robin, least-request, prefix-aware, cost-aware). Reading the
+    prompt and max_tokens is why the already-read body is passed in. All methods run on the event
     loop, so they must be fast and must not block or await.
 
     pick() returns the selection, or None if no worker is available. A picker that tracks load
@@ -477,6 +483,12 @@ class Proxy:
             for name in ("in_flight_at_selection", "prompt_bytes", "prefix_matched_bytes", "route_reason"):
                 if (value := getattr(rs.selection, name)) is not None:
                     fields[name] = value
+            if (work := rs.selection.work) is not None:
+                fields["est_prefill_tokens"] = work.prefill_tokens
+                fields["est_decode_tokens"] = work.decode_tokens
+            if (score := rs.selection.score) is not None:
+                fields["cost_queue"] = round(score.queue, 3)
+                fields["cost_prefill"] = round(score.prefill, 3)
         if rs.routing_duration_ms is not None:
             fields["routing_duration_ms"] = rs.routing_duration_ms
         if rs.first_byte_at is not None:
