@@ -55,6 +55,24 @@ speedup is required. [Plan](docs/plans/week3-prefix-routing.md).
 - [x] Uncached prefill cost measured on one GPU
 - [x] Policy comparison on two GPUs. All 54 replica comparisons were within 0.63 percentage points of vLLM’s counts ([Report 03](docs/reports/03-prefix-routing.md#gpu-3-matrix))
 
+## Week 4 milestone (Dec 21 – Dec 27, 2026)
+
+Gate: **a `cost-aware` policy whose reserved-work ledger returns to zero on
+every request outcome, compared with round robin, least-request and
+prefix-aware on two GPUs under open-loop arrivals (P2 and P3, identical
+prompts and arrival times, predictions committed first), with at least one
+control run on P1 or P4.** No speedup is required. Week 3's cache-estimate
+(within 5 points of vLLM) and CPU (under 70% of a core) checks must still
+pass. [Plan](docs/plans/week4-cost-routing.md).
+
+- [ ] PRE-1: vLLM 0.34.0 benchmark client checked on the cluster (seeded arrivals, goodput, per-row output length)
+- [ ] Work estimate and reserved-work ledger, back to zero on every outcome
+- [ ] `cost-aware` policy, `--cost-*` flags ([0007](docs/decisions/0007-cost-aware-routing.md))
+- [ ] Simulator with open-loop arrivals and mixed lengths; α chosen on P2/P3 and frozen; predictions committed
+- [ ] Week 4 Slurm job: open-loop rates, P4, goodput and offered/achieved rate in `summarize.py`
+- [ ] GPU pilot: rates, SLOs and α frozen
+- [ ] Four-policy matrix on P2/P3 plus controls; Report 04
+
 ## Architecture boundary
 
 ```

@@ -15,11 +15,13 @@ The gateway moved from Go to Python on Dec 6, 2026
 (docs/decisions/0004-python-gateway.md). The Go version is the tag
 `go-gateway-v0.1`.
 
-Current week: **Week 3** (gate: approximate prefix-aware routing on two real
-replicas, with the gateway's predicted cache hits checked against what vLLM
-counts, and least-request compared with prefix-aware routing on three
-workloads). The plan is docs/plans/week3-prefix-routing.md and the checklist
-is in the README. Weeks 4–8 are in the README roadmap. Don't build later-week
+Current week: **Week 4** (gate: a `cost-aware` policy whose reserved-work
+ledger returns to zero on every request outcome; all four policies compared
+on two GPUs under open-loop arrivals on P2 and P3, with identical prompts and
+arrival times and predictions committed first; at least one control, P1 or
+P4; Week 3's cache-estimate and CPU checks still passing). The plan is
+docs/plans/week4-cost-routing.md and the checklist is in the README. Weeks
+5–8 are in the README roadmap. Don't build later-week
 features unless asked.
 
 ## Commands
@@ -93,6 +95,15 @@ features unless asked.
   and clamped. Health changes
   never reset in-flight counts. Registry state is only touched on the event
   loop, never from threads (tests read it through `/debug/workers`).
+
+- **Work ledger** (`gateway/cost.py`, `gateway/registry.py`, ADR 0007). Every
+  reservation carries an estimate of its work (`Selection.work`), added to the
+  worker's reserved prefill and decode tokens in `Registry.reserve` and
+  subtracted in `Registry.release`. The release reads the work from the
+  request's own `Selection`, so it frees exactly what was reserved; no second
+  copy is kept anywhere. Same rules as the in-flight count: event loop only,
+  no `await`, release never raises, each counter clamps at zero on its own.
+  Every policy keeps the ledger, not only `cost-aware`.
 
 - **Prefix index** (`gateway/kvindex.py`, ADR 0006). Same ownership as the
   registry: event loop only, no `await`. `Picker.pick()` records the prompt in
