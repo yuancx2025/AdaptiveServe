@@ -80,7 +80,9 @@ features unless asked.
 - **Never block the event loop.** Hooks, pickers and anything on the request
   path must be fast and non-blocking: no sync I/O, no `time.sleep`, no heavy
   CPU work. One blocking call stalls every stream; tests fail on any callback
-  over 100 ms.
+  over 100 ms. A loop that can run without suspending must yield on its own:
+  the relay does every `_YIELD_EVERY_CHUNKS` chunks, because a backlog from
+  the worker is otherwise relayed with no `await` that suspends.
 - **One process only.** Routing state lives in process memory: never run the
   gateway with uvicorn `workers > 1`.
 - Never log request or response bodies (prompts may be private). Log

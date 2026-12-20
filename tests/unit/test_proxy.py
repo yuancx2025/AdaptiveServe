@@ -13,11 +13,22 @@ import pytest
 
 from gateway.app import build_app
 from gateway.cost import Work
-from gateway.proxy import Config, Hooks, Outcome, Proxy, RequestState, StaticPicker, Worker, _target_url
+from gateway.proxy import (
+    _YIELD_EVERY_CHUNKS,
+    Config,
+    Hooks,
+    Outcome,
+    Proxy,
+    RequestState,
+    StaticPicker,
+    Worker,
+    _target_url,
+)
 from gateway.registry import Registry
 from gateway.router import Router
 from mockworker import Config as MockConfig
 from mockworker import Server as MockServer
+from tests.conftest import ChunksPerStep
 
 
 class Recorder:
@@ -466,3 +477,60 @@ def test_request_lifecycle(serve, case: Case) -> None:
         assert rs.selection is not None and rs.selection.work == Work(250, case.max_tokens), rs.selection
     assert (w0.reserved_prefill_tokens, w0.reserved_decode_tokens) == (0, 0), "reserved work leaked"
     assert w0.outcomes == ({str(case.outcome): 1} if case.picked else {}), w0.outcomes
+
+
+def test_relay_yields_while_catching_up(serve) -> None:
+    """A client that stops reading lets the worker's output pile up in the
+    gateway's upstream socket. Once it reads again, each read from the worker
+    returns up to 64 KiB, ~400 small chunks that the relay could send without
+    giving the loop back, stalling every other stream. It must yield every
+    _YIELD_EVERY_CHUNKS chunks."""
+    mock = MockServer(MockConfig(ttft=0, itl=0))
+    url = serve(mock, lifespan="off")
+    body = json.dumps({"model": "mock", "stream": True, "max_tokens": 600}).encode()
+    steps = ChunksPerStep()
+    received: list[bytes] = []
+
+    async def run() -> None:
+        proxy = Proxy(Config(), StaticPicker(Worker("w0", httpx.URL(url))))
+        requested = False
+
+        async def receive() -> dict[str, Any]:
+            nonlocal requested
+            if not requested:
+                requested = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            await asyncio.Event().wait()  # the client never hangs up
+            raise AssertionError("unreachable")
+
+        async def send(msg: dict[str, Any]) -> None:
+            if not msg.get("body"):
+                return
+            if not received:
+                # Stop reading until the worker has written all ~100 KiB,
+                # which fits in the socket buffers on the way.
+                deadline = time.monotonic() + 2
+                while mock.stats().completed == 0 and time.monotonic() < deadline:
+                    await asyncio.sleep(0.01)
+            steps.chunk()
+            received.append(msg["body"])
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/v1/completions",
+            "raw_path": b"/v1/completions",
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+        }
+        try:
+            async with asyncio.timeout(5):
+                await proxy(scope, receive, send)
+        finally:
+            await proxy.aclose()
+
+    asyncio.run(run())
+    events = [e for e in b"".join(received).split(b"\n\n") if e]
+    assert len(events) == 601 and events[-1] == b"data: [DONE]", "the stream must arrive whole"
+    assert steps.longest <= _YIELD_EVERY_CHUNKS, f"relayed {steps.longest} chunks without yielding"
+    assert steps.longest == _YIELD_EVERY_CHUNKS, "no backlog formed, so the test proved nothing"
