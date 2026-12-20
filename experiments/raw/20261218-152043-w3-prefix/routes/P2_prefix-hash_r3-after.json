@@ -1,0 +1,56 @@
+{
+  "policy": "prefix-hash",
+  "workers": [
+    {
+      "id": "replica-a",
+      "url": "http://127.0.0.1:31271",
+      "health": "up",
+      "in_flight": 0,
+      "consecutive_failures": 0,
+      "transitions": 1,
+      "last_probe_at": 1797628490.339687,
+      "last_transition_at": 1797628366.101589,
+      "outcomes": {
+        "ok": 765
+      },
+      "prefix": {
+        "prompt_bytes": 18012824,
+        "matched_bytes": 15987968,
+        "indexed_blocks": 5438,
+        "reasons": {
+          "affinity": 765
+        }
+      },
+      "engine_cache": {
+        "query_tokens": 58301834.0,
+        "hit_tokens": 50659904.0
+      }
+    },
+    {
+      "id": "replica-b",
+      "url": "http://127.0.0.1:31272",
+      "health": "up",
+      "in_flight": 0,
+      "consecutive_failures": 0,
+      "transitions": 1,
+      "last_probe_at": 1797628490.3401294,
+      "last_transition_at": 1797628366.101262,
+      "outcomes": {
+        "ok": 845
+      },
+      "prefix": {
+        "prompt_bytes": 19870521,
+        "matched_bytes": 17666048,
+        "indexed_blocks": 5438,
+        "reasons": {
+          "affinity": 844,
+          "no_match": 1
+        }
+      },
+      "engine_cache": {
+        "query_tokens": 56655303.0,
+        "hit_tokens": 49118912.0
+      }
+    }
+  ]
+}

@@ -4,7 +4,7 @@ A gateway started with `--worker` flags probes each worker's `/health` concurren
 
 ## Sub-features
 
-- `ready` answers `/readyz` with `200` right after startup, because the first probe runs before the gateway takes traffic.
+- `ready` answers `/readyz` with `200` after at least one first probe succeeds before the gateway takes traffic.
 - `exclusion` stops sending new requests to a worker that stopped answering, after the failure threshold.
 - `recovery` sends requests to that worker again after one good probe.
 - `all-down` returns `503` on `/readyz` and on `/v1/*` when no worker is up, while `/healthz` stays `200`.
@@ -25,11 +25,11 @@ Preconditions:
 - **Ready.** Run `curl -sS -o /dev/null -w '%{http_code}\n' "$GW_FLEET/readyz"`. Prints `200`.
 - **Exclusion.** Run `.claude/skills/verify/scripts/verify.sh stop-mock "$RUN_DIR" b`, wait 1 s, then `curl -sS "$GW_FLEET/debug/workers"`: `mock-b` has `"health": "down"`. Then run `for i in 1 2 3 4; do curl -sS -D - -o /dev/null "$GW_FLEET/v1/completions" -H 'Content-Type: application/json' -H "X-Request-ID: verify-health-$i" -d '{"prompt":"x","max_tokens":2}' | grep -iE '^(HTTP|x-worker-id)'; done`. Every response is `200` from `mock-a`. `"$RUN_DIR/gateway-fleet.log"` has a `worker health changed` line with `"worker": "mock-b"`, `"from": "up"`, `"to": "down"` and a connection-error `reason`.
 - **Recovery.** Run `.claude/skills/verify/scripts/verify.sh start-mock "$RUN_DIR" b`, wait 1 s, and repeat the four requests with new IDs. `mock-b` is `up` again in `/debug/workers` and serves some of them. The log has a `down` to `up` line for `mock-b`.
-- **All down.** Run `stop-mock "$RUN_DIR" a` and `stop-mock "$RUN_DIR" b`, wait 1 s. `curl -sS -o /dev/null -w '%{http_code}\n' "$GW_FLEET/readyz"` prints `503`; `$GW_FLEET/healthz` prints `200`; `curl -sS -D - "$GW_FLEET/v1/completions" -H 'Content-Type: application/json' -H 'X-Request-ID: verify-health-down' -d '{"prompt":"x"}'` gets `503 Service Unavailable` with no `x-worker-id`, and its log line has `"outcome": "no_worker"` and no `worker`. Then run `start-mock "$RUN_DIR" a` and `start-mock "$RUN_DIR" b`, and check that `/readyz` is `200` again.
+- **All down.** Run `.claude/skills/verify/scripts/verify.sh stop-mock "$RUN_DIR" a` and repeat for `b`. Wait for `/debug/workers` to show both down. `/readyz` returns `503` and `/healthz` returns `200`. A completion tagged `verify-health-down` returns `503`, with `outcome: no_worker` in the log. Restart both mocks with the harness's `start-mock` subcommand and check that `/readyz` returns `200` again.
 - **Proof.** Save each status, the `/debug/workers` outputs and the `worker health changed` lines under `"$RUN_DIR/health/"`. Each `/debug/workers` output must show `in_flight` `0` for both workers.
 
 ## Gotchas
 
 - Stopping mock A also breaks `$GW`, which routes only to it. Run the all-down drive last, or restart mock A before driving other features.
 - `doctor` reports `FAIL` while a mock is stopped. That is expected inside this recipe; restart the mock before running doctor.
-- A probe that fails once (for example under heavy load) is logged as `worker probe failed` and does not take the worker out. It takes two in a row.
+- For a worker already marked up, a single failure logs `worker probe failed`. The default threshold takes that worker out after two failures in a row. The first startup probe sets the initial health state.

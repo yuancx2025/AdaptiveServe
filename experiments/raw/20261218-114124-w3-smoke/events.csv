@@ -1,0 +1,15 @@
+unix_time,event,detail
+1797612688.954,replica_start,replica-a
+1797612688.101,replica_start,replica-b
+1797612723.218,replica_healthy,replica-a
+1797612723.234,replica_healthy,replica-b
+1797612723.943,gateway_start,bringup-round-robin
+1797612730.512,gateway_stop,
+1797612730.518,gateway_start,bringup-least-request
+1797612737.530,gateway_stop,
+1797612737.558,gateway_start,bringup-prefix-aware
+1797612743.487,gateway_stop,
+1797612754.547,gateway_start,P1_least-request_r1
+1797612776.365,run_start,P1_least-request_r1
+1797612788.166,run_end,P1_least-request_r1
+1797612788.427,gateway_stop,

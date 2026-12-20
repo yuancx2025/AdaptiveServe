@@ -1,0 +1,16 @@
+check,request,worker
+bringup-round-robin,1,replica-a
+bringup-round-robin,2,replica-b
+bringup-round-robin,3,replica-a
+bringup-round-robin,4,replica-b
+bringup-least-request,1,replica-a
+bringup-least-request,2,replica-b
+bringup-least-request,3,replica-a
+bringup-least-request,4,replica-b
+bringup-least-request-busy,1,replica-a
+bringup-least-request-busy,2,replica-b
+bringup-least-request-busy,3,replica-b
+bringup-prefix-aware,1,replica-a
+bringup-prefix-aware,2,replica-a
+bringup-prefix-aware,3,replica-a
+bringup-prefix-aware,4,replica-a

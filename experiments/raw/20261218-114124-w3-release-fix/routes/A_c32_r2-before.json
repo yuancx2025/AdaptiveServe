@@ -1,0 +1,22 @@
+{
+  "policy": "round-robin",
+  "workers": [
+    {
+      "id": "replica-a",
+      "url": "http://127.0.0.1:22581",
+      "health": "up",
+      "in_flight": 0,
+      "consecutive_failures": 0,
+      "transitions": 1,
+      "last_probe_at": 1797613393.6385937,
+      "last_transition_at": 1797613367.6105328,
+      "outcomes": {
+        "ok": 10
+      },
+      "engine_cache": {
+        "query_tokens": 0.0,
+        "hit_tokens": 0.0
+      }
+    }
+  ]
+}

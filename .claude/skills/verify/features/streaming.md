@@ -1,6 +1,6 @@
 # Streaming completions
 
-A client posts an OpenAI-style completion or chat request through the gateway. With `"stream": true` it receives a `200` with `text/event-stream`, one `data:` event per token as the worker produces them, and a final `data: [DONE]`. Without streaming it receives one JSON body.
+A client posts an OpenAI-style completion or chat request through the gateway. With `"stream": true` the gateway relays the worker's `text/event-stream` response as it arrives. The default mock sends `200`, one `data:` event per token and a final `data: [DONE]`. A non-streaming request to the mock returns a single JSON body.
 
 ## Sub-features
 
@@ -23,6 +23,7 @@ Preconditions:
 - Baseline stack healthy per the index.
 
 - **Text stream.** Run `curl -sSN -D - "$GW/v1/completions" -H 'Content-Type: application/json' -H 'X-Request-ID: verify-stream-1' -d '{"model":"mock","prompt":"hello","max_tokens":4,"stream":true}'`. Status `200`, `content-type: text/event-stream`, exactly 4 `data: {...}` events with `"object":"text_completion"`, and a last event of `data: [DONE]`. The log line for `verify-stream-1` has `"outcome": "ok"` and `"truncated": false`.
+- **Usage event.** Repeat the text request with `"stream_options":{"include_usage":true}` and a fresh request ID. After the four token events, the mock sends a usage event with `completion_tokens` equal to 4, then `[DONE]`.
 - **Chat stream.** Run `curl -sSN "$GW/v1/chat/completions" -H 'Content-Type: application/json' -H 'X-Request-ID: verify-stream-2' -d '{"model":"mock","messages":[{"role":"user","content":"hi"}],"max_tokens":2,"stream":true}'`. Two `"object":"chat.completion.chunk"` events, then `data: [DONE]`.
 - **Non-streaming.** Run `curl -sS -w ' [%{http_code}]\n' "$GW/v1/completions" -H 'Content-Type: application/json' -H 'X-Request-ID: verify-stream-3' -d '{"model":"mock","prompt":"hi","max_tokens":3}'`. One JSON object whose `choices[0].text` is ` tok0 tok1 tok2`, followed by `[200]`.
 - **Incremental delivery.** Run `curl -sSN "$GW/v1/completions" -H 'Content-Type: application/json' -H 'X-Request-ID: verify-stream-4' -H 'X-Mock-ITL-Ms: 300' -d '{"prompt":"x","max_tokens":4,"stream":true}'` and watch the output. Events appear about 300 ms apart, not all at once at the end. In the log, `ttfb_ms` is far below `duration_ms`.
