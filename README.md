@@ -71,9 +71,9 @@ pass. [Plan](docs/plans/week4-cost-routing.md).
 - [x] Simulator with open-loop arrivals and mixed lengths; α chosen on P2/P3 and frozen; predictions committed
 - [x] Week 4 Slurm job: open-loop rates, P4, goodput and offered/achieved rate in `summarize.py`
 - [x] GPU pilot: rates, SLOs and α frozen
-- [ ] Four-policy matrix on P2/P3 plus controls; Report 04
+- [x] Four-policy matrix on P2/P3 plus both P1/P4 controls ([Report 04](docs/reports/04-cost-routing.md))
 
-[GPU-4 pilot evidence](experiments/raw/week4-pilot/) · [Frozen GPU-5 design and SIMULATED predictions](docs/reports/04-preregistered-predictions.md). The gate remains open until the real principal and control measurements pass.
+[GPU-4 pilot evidence](experiments/raw/week4-pilot/) · [Frozen GPU-5 design and SIMULATED predictions](docs/reports/04-preregistered-predictions.md). **Gate passed:** 52/52 cells, 83,200/83,200 completed requests with zero failures; peak gateway CPU 30% of one core and maximum per-replica cache-estimate gap 0.67 percentage points. [Validation](docs/reports/week4/validation.json). Cost-aware improves mean per-round p95 TTFT over prefix-aware by 5.3% (P2) and 4.9% (P3) at 13 req/s; the moderate-rate P2 comparison is effectively neutral and P4 is negative. See the full report for limitations and reproduction.
 
 ## Architecture boundary
 

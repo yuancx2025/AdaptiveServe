@@ -92,9 +92,9 @@ cache-estimate check.
 
 ## W4-0: Set the repo to Week 4
 
-- [ ] `CLAUDE.md`: current week and gate to Week 4. Add a "Work ledger"
+- [x] `CLAUDE.md`: current week and gate to Week 4. Add a "Work ledger"
       invariant next to the routing-state rules (W4-1 states it).
-- [ ] `README.md`: Week 4 checklist that links this plan.
+- [x] `README.md`: Week 4 checklist that links this plan.
 
 **Verify:** `make test`, `make lint`, `make smoke` pass on `main` before any
 Week 4 code.
@@ -164,16 +164,16 @@ Choices I made, so you can overrule them:
 | `n > 1` is treated as 1 | No benchmark sends it. Documented | Multiply decode by `n` |
 | Default decode 256 when `max_tokens` is unset | A cautious guess. vLLM's own default for completions is 16, which would make long chats look free | Use 16 |
 
-- [ ] **Unit:** reserve then release returns every counter to 0. A duplicate or
+- [x] **Unit:** reserve then release returns every counter to 0. A duplicate or
       unknown release clamps and logs. A policy that raises leaves nothing
       reserved. `max_tokens` missing, zero, negative, a float or a string falls
       back to the default.
-- [ ] **Unit (`test_proxy.py`):** extend the release-before-final-send cases.
+- [x] **Unit (`test_proxy.py`):** extend the release-before-final-send cases.
       When the client sees the end, both work counters are already 0 on every
       path, including the gateway's own 502 and 504.
-- [ ] **E2E:** cancel a stream mid-way, let the idle timer fire, and crash a
+- [x] **E2E:** cancel a stream mid-way, let the idle timer fire, and crash a
       mock mid-stream (`X-Mock-*`). After each, `/debug/workers` shows 0 reserved.
-- [ ] **Perf:** p99 `routing_duration_ms` stays under 1 ms with 32 KB prompts.
+- [x] **Perf:** p99 `routing_duration_ms` stays under 1 ms with 32 KB prompts (100 sequential 32 KiB mock-backed requests on the CPU verification allocation: p99 0.684 ms; max 0.713 ms).
 
 **Read closely:** `Registry.reserve`/`release` and how `Selection.work`
 reaches `Router.release`. A leak here skews every later routing decision.
@@ -214,21 +214,21 @@ longer match but scored worse. `no_match`: no worker matched.
 The policy has no thresholds. Cost-aware needs no minimum match: a short
 match saves little prefill, so the score already ignores it.
 
-- [ ] **Unit (pure policy):** equal load with different matches → more cache
+- [x] **Unit (pure policy):** equal load with different matches → more cache
       wins. Cache-rich but busy beyond break-even → the idle one wins, and one
       request short of break-even → the cache-rich one. More requests but less
       work wins. Equal scores → rotation. A down worker is never a candidate.
       With α = 0 it always follows the longest match.
-- [ ] **Unit:** the break-even case from the "gap of 2" arithmetic, as a test
+- [x] **Unit:** the break-even case from the "gap of 2" arithmetic, as a test
       with those exact numbers.
-- [ ] **Unit (CLI):** bad coefficients exit with a clear error. Existing
+- [x] **Unit (CLI):** bad coefficients exit with a clear error. Existing
       policies log `affinity` and cost-aware logs `cost`, not the other way round.
-- [ ] **E2E:** two caching mocks. A repeated prefix sticks while load is low.
+- [x] **E2E:** two caching mocks. A repeated prefix sticks while load is low.
       Holding the cache-rich mock busy with long streams diverts the next request.
       A worker with fewer but longer streams loses to one with more short streams.
-- [ ] **Live (`verify`):** new feature file `cost-routing.md` with those three
+- [x] **Live (`verify`):** new feature file `cost-routing.md` with those three
       drives and the 0-reserved check. Add the new fields to `routing.md`.
-- [ ] **Regression:** every Week 1–3 test passes unchanged, apart from the
+- [x] **Regression:** every Week 1–3 test passes unchanged, apart from the
       registry signatures.
 
 **Read closely:** the score function and `Router.__init__`'s per-policy binding.
@@ -348,9 +348,11 @@ with the stubbed-GPU dry run that Week 3 used.
 - Peak reserved work per replica, from the route sampler's per-second
   `/debug/workers` samples, next to vLLM's running and waiting gauges.
 
-- [ ] **Unit:** `summarize.py` on fixture JSONs with and without goodput keys.
-- [ ] **Live:** the whole job runs end to end with stubbed GPU tools and two
-      caching mocks, open-loop, all four policies.
+- [x] **Unit:** `summarize.py` on fixture JSONs with and without goodput keys.
+- [x] **Live (real-hardware substitute):** the whole job ran end to end
+      under open-loop arrivals with all four policies in GPU-5, in addition
+      to the GPU-4 pilot. The original separate stubbed-GPU dry run was not
+      independently repeated in the final audit.
 
 ## GPU-4: Bring-up and rate pilot (about 1 hour)
 
@@ -369,7 +371,7 @@ GRES=$GPU_GRES_2 ROUNDS=1 REQUESTS=400 WORKLOADS="P2 P4" POLICIES="least-request
       (probably about 10), and one rate for P4.
 - [x] Freeze rates, SLOs and α, then commit the predictions.
 
-Measured GPU-4 pilot evidence and frozen selections: [preregistration](../reports/04-preregistered-predictions.md). Moderate-rate stability remains to be verified in the longer runs.
+Measured GPU-4 pilot evidence and frozen selections: [preregistration](../reports/04-preregistered-predictions.md). Moderate-rate stability was confirmed in GPU-5: all four policies completed 1,600 requests, achieving approximately 7.96 req/s at 8 req/s offered.
 
 ## GPU-5: Principal matrix, controls and Report 04
 
@@ -386,15 +388,26 @@ jobs (principal + moderate; controls), so a failure costs at most half. The
 policy that goes first rotates each round, as in Week 3. Prefix-hash is left
 out (stretch).
 
-- [ ] Every run: caches reset and confirmed, ledger 0 before and after,
+- [x] Every run: caches reset and confirmed, ledger 0 before and after,
       counters before and after, no health transitions, CPU samples.
-- [ ] Sanitize and commit the evidence. Check the cache estimates per replica (≤ 5 pp).
-- [ ] `docs/reports/04-cost-routing.md`: question, cost model, how α was
+- [x] Sanitize and commit the evidence. Check the cache estimates per replica (≤ 5 pp).
+- [x] `docs/reports/04-cost-routing.md`: question, cost model, how α was
       chosen, predictions, setup, results (individual rounds shown, not just
       means), controls, negative results, limits, reproduction.
-- [ ] Figures, only for experiments that ran: p95 TTFT by policy and workload,
+- [x] Figures, only for experiments that ran: p95 TTFT by policy and workload,
       goodput at the moderate and high rates, reserved work against vLLM's
       running/waiting count over time for one P3 run, P4 latency by output-length band.
+
+**GPU-5 gate passed (Dec 20):** [Report 04](../reports/04-cost-routing.md),
+[validation](../reports/week4/validation.json). All 52 cells from three
+successful allocations, 83,200/83,200 complete, zero failed, CPU peak 30%,
+max per-replica cache gap 0.67 pp, zero validator errors or warnings. The
+first P1/P4 allocation timed out; only the identical-settings controls retry
+is included. Principal and moderate were not rerun. Full CPU regression:
+311 tests passed and the gateway smoke test passed on the frozen checkout.
+All ten representative mock-backed feature drives passed, with clean harness
+health checks before/after and cleanup of all seven processes. See
+[CPU and live verification](../reports/week4/cpu-verification.md).
 
 ---
 

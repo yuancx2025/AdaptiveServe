@@ -75,7 +75,7 @@ Proof standards:
 .claude/skills/verify/scripts/verify.sh cleanup "$RUN_DIR"
 ```
 
-Kills only the six PIDs recorded in `state.env` (SIGTERM, then SIGKILL after 5 s), never by process name. `"$RUN_DIR"` and its evidence stay. Run cleanup after failed iterations too, so ports and processes are not stranded.
+Kills only the seven PIDs recorded in `state.env` (SIGTERM, then SIGKILL after 5 s), never by process name. `"$RUN_DIR"` and its evidence stay. Run cleanup after failed iterations too, so ports and processes are not stranded.
 
 ## Out of reach locally
 

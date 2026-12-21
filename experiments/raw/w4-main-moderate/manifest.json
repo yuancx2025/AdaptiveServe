@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "experiment": "week4-cost",
+  "run": "w4-main-moderate",
+  "created_utc": "2026-12-20T16:31:38+00:00",
+  "git": {
+    "commit": "527f7dd786b548c14699196ab756d91796cf74c0",
+    "dirty": false
+  },
+  "slurm": {
+    "gpus_allocated": "2"
+  },
+  "gpus": [
+    {
+      "name": "NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition",
+      "memory_mib": "97887",
+      "driver": "595.84",
+      "compute_cap": "12.0"
+    },
+    {
+      "name": "NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition",
+      "memory_mib": "97887",
+      "driver": "595.84",
+      "compute_cap": "12.0"
+    }
+  ],
+  "versions": {
+    "vllm": "0.34.0",
+    "torch": "2.14.0+cu130",
+    "transformers": "5.22.2",
+    "nixl": null,
+    "python": "3.12.16"
+  },
+  "gateway_versions": {
+    "python": "3.12.16",
+    "httpx": "0.29.0",
+    "uvicorn": "0.55.0",
+    "uvloop": "0.23.0",
+    "httptools": "0.9.0",
+    "h11": "0.16.0"
+  },
+  "config": {
+    "MODEL": "Qwen/Qwen3-8B",
+    "MODEL_REVISION": "b968826d9c46dd6066d109eabc6255188de91218",
+    "VLLM_ARGS": "--dtype bfloat16 --max-model-len 4096 --max-num-seqs 16 --gpu-memory-utilization 0.45 --enforce-eager --attention-backend TRITON_ATTN --disable-flashinfer-autotune --enable-prefix-caching",
+    "VLLM_USE_FLASHINFER_SAMPLER": "0",
+    "NCCL_NET": "Socket"
+  },
+  "params": {
+    "policies": "round-robin least-request prefix-aware cost-aware",
+    "workloads": "P2",
+    "rounds": "1",
+    "requests": "1600",
+    "seed": "1",
+    "rate_default": "",
+    "rates_P1": "13",
+    "rates_P2": "8",
+    "rates_P3": "13",
+    "rates_P4": "5",
+    "burstiness": "1.0",
+    "ttft_slo_ms": "1000",
+    "tpot_slo_ms": "40",
+    "alpha": "0.1",
+    "beta_p": "0.07256",
+    "beta_d": "1.27",
+    "bytes_per_token_source": "workloads.csv",
+    "kv_cache_tokens": "192000",
+    "prefix_len": "3072",
+    "suffix_len": "192",
+    "output_len": "64",
+    "p4_shape": "random 2048/256 range_ratio=0.75",
+    "load_gap": "8",
+    "bringup_only": "0"
+  }
+}

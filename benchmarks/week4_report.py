@@ -65,7 +65,9 @@ def svg_text(x, y, label, size=13, anchor="start"):
 
 def svg_save(path, title, body, width=1000, height=450):
     path.write_text(
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" font-family="Arial,sans-serif" fill="#26364a"><rect width="100%" height="100%" fill="white"/>{svg_text(32, 34, title, 19)}'
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" font-family="Arial,sans-serif" fill="#26364a">'
+        f'<rect width="100%" height="100%" fill="white"/>{svg_text(32, 34, title, 19)}'
         + "".join(body)
         + "</svg>\n"
     )
@@ -95,7 +97,8 @@ def bars(path, title, groups):
             x = cx + (i - 2) * width
             bh = value / ymax * h
             body += [
-                f'<rect x="{x}" y="{y0 - bh}" width="{width - 2}" height="{bh}" fill="{COLORS[i]}"><title>{html.escape(p)}: {value:.3f}</title></rect>'
+                f'<rect x="{x}" y="{y0 - bh}" width="{width - 2}" height="{bh}" fill="{COLORS[i]}">'
+                f'<title>{html.escape(p)}: {value:.3f}</title></rect>'
             ]
         body.append(svg_text(cx, y0 + 20, label, 12, "middle"))
     for i, p in enumerate(POLICIES):
@@ -384,26 +387,38 @@ def main():
     lines = [
         "# Report 04 — Cost-aware routing",
         "",
-        f"**{'PASS' if not errors else 'INCOMPLETE / FAILED AUDIT'}** — {len(rows)}/52 audited cells, {completed:,}/83,200 completed requests.",
+        f"**{'PASS' if not errors else 'INCOMPLETE / FAILED AUDIT'}** — "
+        f"{len(rows)}/52 audited cells, {completed:,}/83,200 completed requests.",
         "",
         "## Question and setup",
         "",
-        "Does reserving estimated prefill/decode work improve routing relative to request count and prefix locality? Two RTX PRO 6000 Blackwell Max-Q GPUs, Qwen3-8B, vLLM 0.34.0, 192k cache tokens per replica; α=0.1, βp=0.07256 and βd=1.27 ms/token. The simulator selected α on P2/P3 only before the main runs. See [preregistered predictions](04-preregistered-predictions.md). SLO 1,000 ms TTFT / 40 ms TPOT; 1,600 open-loop requests per cell; caches reset between cells. Goodput is successful SLO-meeting requests per full benchmark second.",
+        "Does reserving estimated prefill/decode work improve routing relative to request count and prefix locality? "
+        "Two RTX PRO 6000 Blackwell Max-Q GPUs, Qwen3-8B, vLLM 0.34.0, 192k cache tokens per replica; "
+        "α=0.1, βp=0.07256 and βd=1.27 ms/token. The simulator selected α on P2/P3 only before the main runs. "
+        "See [preregistered predictions](04-preregistered-predictions.md). SLO 1,000 ms TTFT / 40 ms TPOT; "
+        "1,600 open-loop requests per cell; caches reset between cells. "
+        "Goodput is successful SLO-meeting requests per full benchmark second.",
         "",
         "## Gate audit",
         "",
-        f"Peak gateway CPU: {peak_cpu:.2f}% of one core. Maximum per-replica cache gap: {peak_gap:.2f} pp. Maximum observed paired relative send-time deviation vs reference policy: {max_send_delta:.2f} ms. No speedup is required.",
+        f"Peak gateway CPU: {peak_cpu:.2f}% of one core. Maximum per-replica cache gap: {peak_gap:.2f} pp. "
+        f"Maximum observed paired relative send-time deviation vs reference policy: {max_send_delta:.2f} ms. "
+        "No speedup is required.",
         *[f"- ERROR: {e}" for e in errors],
         *[f"- WARNING: {e}" for e in warnings],
         "",
         "## Measured individual rounds",
         "",
-        "| Workload | Offered | Policy | Round | Achieved req/s | Achieved/offered | Client span/offer window | Hit % | p50 TTFT ms | p95 TTFT ms | p95 TPOT ms | Goodput req/s | Good % | Peak CPU % | Completed | Failed |",
+        "| Workload | Offered | Policy | Round | Achieved req/s | Achieved/offered | Client span/offer window | "
+        "Hit % | p50 TTFT ms | p95 TTFT ms | p95 TPOT ms | Goodput req/s | Good % | Peak CPU % | Completed | Failed |",
         "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in rows:
         lines.append(
-            f"| {r['workload']} | {r['rate']} | {r['policy']} | {r['round']} | {r['achieved_rate']:.2f} | {r['achieved_over_offered']:.3f} | {r['client_span_over_offer_window']:.3f} | {r['hit_pct']:.1f} | {r['p50_ttft_ms']:.1f} | {r['p95_ttft_ms']:.1f} | {r['p95_tpot_ms']:.1f} | {r['goodput']:.2f} | {r['good_pct']:.1f} | {r['cpu_peak_pct']:.1f} | {r['completed']} | {r['failed']} |"
+            f"| {r['workload']} | {r['rate']} | {r['policy']} | {r['round']} | {r['achieved_rate']:.2f} | "
+            f"{r['achieved_over_offered']:.3f} | {r['client_span_over_offer_window']:.3f} | {r['hit_pct']:.1f} | "
+            f"{r['p50_ttft_ms']:.1f} | {r['p95_ttft_ms']:.1f} | {r['p95_tpot_ms']:.1f} | {r['goodput']:.2f} | "
+            f"{r['good_pct']:.1f} | {r['cpu_peak_pct']:.1f} | {r['completed']} | {r['failed']} |"
         )
     lines += [
         "",
@@ -411,7 +426,8 @@ def main():
         "",
         "Means of per-round statistics, not pooled percentiles. SIMULATED values are frozen; GPU values are measured.",
         "",
-        "| Workload | Rate | Policy | Rounds | GPU hit % | SIM hit % | GPU req/s | SIM req/s | GPU p95 TTFT ms | SIM p95 TTFT ms | GPU goodput | SIM goodput |",
+        "| Workload | Rate | Policy | Rounds | GPU hit % | SIM hit % | GPU req/s | SIM req/s | "
+        "GPU p95 TTFT ms | SIM p95 TTFT ms | GPU goodput | SIM goodput |",
         "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     predictions = {}
@@ -421,7 +437,9 @@ def main():
     for r in aggregates:
         s = predictions[r["workload"], r["rate"], r["policy"]]
         lines.append(
-            f"| {r['workload']} | {r['rate']} | {r['policy']} | {r['rounds']} | {r['hit_pct']:.1f} | {float(s['hit']) * 100:.1f} | {r['achieved_rate']:.2f} | {float(s['req_s']):.2f} | {r['p95_ttft_ms']:.1f} | {float(s['p95_ttft']):.1f} | {r['goodput']:.2f} | {float(s['goodput']):.2f} |"
+            f"| {r['workload']} | {r['rate']} | {r['policy']} | {r['rounds']} | {r['hit_pct']:.1f} | "
+            f"{float(s['hit']) * 100:.1f} | {r['achieved_rate']:.2f} | {float(s['req_s']):.2f} | "
+            f"{r['p95_ttft_ms']:.1f} | {float(s['p95_ttft']):.1f} | {r['goodput']:.2f} | {float(s['goodput']):.2f} |"
         )
     lines += ["", "## Comparison and controls", ""]
     for w, rate, rounds in CONDITIONS:
@@ -432,7 +450,10 @@ def main():
                 if base in g and g[base]["p95_ttft_ms"] > 0:
                     b = g[base]
                     lines.append(
-                        f"- {w} @ {rate}/s: cost-aware vs {base}: p95 TTFT {(c['p95_ttft_ms'] / b['p95_ttft_ms'] - 1) * 100:+.1f}%; goodput {c['goodput'] - b['goodput']:+.2f} req/s; hit share {c['hit_pct'] - b['hit_pct']:+.2f} pp."
+                        f"- {w} @ {rate}/s: cost-aware vs {base}: "
+                        f"p95 TTFT {(c['p95_ttft_ms'] / b['p95_ttft_ms'] - 1) * 100:+.1f}%; "
+                        f"goodput {c['goodput'] - b['goodput']:+.2f} req/s; "
+                        f"hit share {c['hit_pct'] - b['hit_pct']:+.2f} pp."
                     )
     lines += ["", "## Figures", ""]
     for f in ("ttft.svg", "goodput.svg", "p3-reserved-work.svg", "p4-output-bands.svg"):
@@ -442,9 +463,17 @@ def main():
         "",
         "## Limits and reproduction",
         "",
-        "Single model, hardware class and engine configuration; only three high/control repetitions and one moderate repetition. The simulator approximates scheduling and per-token costs; it is not a calibrated absolute tail predictor. P4 uses random mixed input/output lengths, not a realistic correlated dataset. Compare relative send-time deviations rather than assuming measured send timestamps are identical. Achieved rate includes drain; offered rate is not throughput. Negative comparisons are valid measurements; do not reinterpret the gate as a speedup requirement.",
+        "Single model, hardware class and engine configuration; only three high/control repetitions and one moderate "
+        "repetition. The simulator approximates scheduling and per-token costs; it is not a calibrated absolute tail "
+        "predictor. P4 uses random mixed input/output lengths, not a realistic correlated dataset. Compare relative "
+        "send-time deviations rather than assuming measured send timestamps are identical. Achieved rate includes "
+        "drain; offered rate is not throughput. Negative comparisons are valid measurements; "
+        "do not reinterpret the gate as a speedup requirement.",
         "",
-        f"Checkout `{args.commit}`, use `deploy/slurm/week4-cost.sbatch` and the frozen preregistration. The sanitized run directories contain manifest, expected-results, events, per-request latency/timing arrays, before/after route snapshots, workload metadata and CPU samples. Recreate with `benchmarks/week4_report.py`.",
+        f"Checkout `{args.commit}`, use `deploy/slurm/week4-cost.sbatch` and the frozen preregistration. "
+        "The sanitized run directories contain manifest, expected-results, events, per-request latency/timing "
+        "arrays, before/after route snapshots, workload metadata and CPU samples. "
+        "Recreate with `benchmarks/week4_report.py`.",
         "",
     ]
     (out / "04-cost-routing.md").write_text("\n".join(lines))
