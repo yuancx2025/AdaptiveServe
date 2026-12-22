@@ -7,18 +7,16 @@ because Duke's GPUs are out of reach: only one step now needs a GPU.
 it sent there. vLLM can publish what it really stores and evicts. How much
 better is routing when the gateway listens?
 
-**Short answer from the checks below.** The index becomes more accurate and
-needs no tuning, but routing on our current workloads will probably not get
-faster. The plan is built to show both honestly.
+**Working hypothesis.** Events improve the cache estimate and remove V0's
+capacity setting. P2 may see little serving benefit. Bursts, cache churn and
+restarts test where the extra information could change a decision.
 
-**Proposed gate.** No speedup is required.
-
-1. For every request in a trace recorded on real vLLM, the error of V0, V1, V2
-   and V3 is known in tokens, against what vLLM says it reused for that request.
-2. V3 routes on two real replicas and is no worse than V0 on P2 and on bursts
-   (limits in GPU-6).
-3. After a lost event, an engine restart or a gateway restart, the index never
-   claims a block the engine does not have, apart from events still in flight.
+1. IX-1 measures decision-time error against vLLM's reported reuse on the
+   selected replica, with coverage and recovery reported per workload.
+2. IX-2 verifies that an event gap, cache reset or worker replacement cannot
+   carry stale credit into routing. IX-3 enables event routing as an experiment.
+3. GPU-6 measures serving impact versus calibrated V0. A default change needs
+   a concrete routing or recovery benefit and must clear the serving margins.
 
 ## The four versions
 
@@ -40,7 +38,7 @@ The versions are settings of two switches, described under Design.
 | V2 needs the gateway to tokenize, or to copy vLLM's hash | Neither. `BlockStored` carries the token IDs. The gateway turns them into bytes when the event arrives and matches prompts as bytes | The README rule stays true: the gateway never tokenizes and never reproduces vLLM's hashes |
 | Event delay is mostly propagation | vLLM 0.34.0 publishes at the end of the engine step, in `update_from_output`. The delay is queue wait plus prefill, so it is longest under load | Measure dispatch-to-event time, not socket latency |
 | Predictions need a tuned TTL | A prediction is only useful while its request is in flight, and the gateway already frees each slot exactly once (ADR 0005) | A prediction ends when its request's slot is released. In simulation a 5-second timer gave the same results, and a 60-second one was less accurate |
-| Recovery needs healthy, degraded and recovering states | vLLM has an optional replay socket (last 10,000 batches by default) but no snapshot. After clearing a worker, everything learned later is still true, only incomplete | One flag per worker, `complete`. An unrecoverable gap clears that worker |
+| Recovery needs to identify the engine behind a sequence number | vLLM keeps up to 10,000 batches by default, and a new publisher starts at sequence zero | Track feed continuity per worker generation. Clear stale observations on a gap or a change of generation |
 | Four index classes and a package restructure | The versions differ in two settings: what the engine reports, and how long a guess lasts | One view with two switches, and three new files |
 | Better index data improves TTFT | Week 4's cost-aware policy left the cached replica 0 times on P2 and 0.3 times per run on P3. In simulation, even a perfect index without speculation had a worse p95 than V0 on P2, in 10 of 10 seeds | Accuracy is the main result. Serving metrics check that nothing got worse |
 
@@ -183,10 +181,12 @@ Rules that come from reading vLLM 0.34.0:
 - **Skip what cannot be keyed.** Drop blocks with an unknown parent, or with
   `extra_keys` (LoRA, `cache_salt`, images). A missed match costs one prefill.
   A false one sends requests to the wrong replica.
-- **Check for a restart when a worker comes back up.** Ask it to replay the last
-  batch we saw. If it no longer has that batch, or sends a lower sequence
-  number, the engine restarted, so clear that worker. V0 clears on every health
-  change, even when the cache survived.
+- **Track the engine generation.** A new vLLM publisher starts its sequence at
+  zero, so a replay can contain the same sequence number from a different
+  engine. Use an engine-generation identifier from the launcher where available.
+  Clear the worker when continuity cannot be established. Invalidate old
+  in-flight guesses when the worker is replaced. Each release must affect only
+  the generation that recorded the request.
 - **A cache reset is published late.** `AllBlocksCleared` waits for the next
   engine step, so an idle engine says nothing. The job must send a warm-up
   request to each replica after a reset, and check the index is near empty.
@@ -205,12 +205,12 @@ Rules that come from reading vLLM 0.34.0:
 | IX-1 | Pure index, and offline replay of V0 to V3 | CPU-1 to finish, nothing to start | `gateway/observed.py`, `benchmarks/index_replay.py` | laptop |
 | IX-2 | Subscriber, mock events, shadow views | SW-0, IX-1 | `gateway/kvevents.py`, `app.py`, `__main__.py`, `mockworker/`, ADR 0008 | laptop |
 | IX-3 | Route on V2 or V3 | IX-2 | `__main__.py`, `cache_sim.py` | laptop |
-| GPU-6 | One measured session | IX-3, committed predictions, two GPUs | none | about 1 h 50 min |
+| GPU-6 | Paired GPU comparison | IX-3, committed predictions, two GPUs | none | about 2 to 2.5 h for the initial matrix |
 | IX-4 | Report 05, decide the default | GPU-6 | `docs/`, `README.md`, `CLAUDE.md` | laptop |
 
-The GPU time uses Week 4's 24 cells in 77 minutes, adjusted for each arrival rate.
-SW-0, IX-1's index and IX-2's mock events need no vLLM, so they can start today,
-next to CPU-0 and IX-0.
+The GPU budget uses Week 4's 24 cells in 77 minutes and allows time for
+the client pilot and restart setup. Run CPU-0 and IX-0 in parallel. IX-1's
+pure index and IX-2's mock event fixtures can also start independently.
 
 **If the GPU is still away when IX-3 is done**, publish the accuracy and
 recovery results, leave V0 as the default, and start Week 5. Admission control
@@ -219,10 +219,10 @@ without blocking anything.
 
 ## What the missing GPU changes
 
-vLLM's cache bookkeeping is ordinary Python. The block pool, the scheduler, the
-block hashes, the event publisher and `cached_tokens` are the same code on CPU
-and GPU. Only the model's arithmetic moves. vLLM 0.34.0, the cluster's version,
-publishes a CPU wheel for Apple Silicon.
+The CPU run uses vLLM's own cache bookkeeping, event publisher and
+`cached_tokens` reporting. Backend-specific scheduling and execution timing
+can change the order of requests and evictions. vLLM 0.34.0, the cluster's
+version, publishes a CPU wheel for Apple Silicon.
 
 | Question | Real vLLM on CPU | Simulator | GPU |
 | --- | --- | --- | --- |
@@ -284,83 +284,115 @@ prefix forever.
 
 ## CPU-0: Try real vLLM on this laptop
 
-Two engines with Qwen3's real tokenizer and a tiny random-weight model:
-`--load-format dummy`, one layer and a small hidden size through
-`--hf-overrides`, 64-token blocks, and a cache of 3,000 blocks. The output text
-is noise. The cache behaves normally, because it only sees token IDs.
+Use the [vLLM 0.34.0 macOS arm64 wheel](https://github.com/vllm-project/vllm/releases/tag/v0.34.0),
+Qwen3's pinned tokenizer and a small Qwen3 configuration with random weights
+(`--load-format dummy`). Start with one engine and a small 64-token-block
+cache. Repeat with two engines and the planned capacity. Use
+`--kv-cache-memory-bytes` and verify the resulting capacity in the startup log.
 
-- [ ] Send one long prompt twice. The second answer reports `cached_tokens`, and
-      a `BlockStored` event arrives with the prompt's token IDs.
-- [ ] Two engines and the gateway fit in 16 GB of memory together.
-- [ ] The cache really has 3,000 blocks of 64 tokens. Set its size with
-      `--kv-cache-memory-bytes`, which the CPU worker reads. I found nothing in
-      0.34.0's engine files that reads `--num-gpu-blocks-override`.
+- [ ] With one engine, send a cold prompt and a warm repeat. Verify
+      `cached_tokens` in final SSE usage and the expected block-aligned reuse,
+      including vLLM's last-token recomputation rule.
+- [ ] Capture a `BlockStored` with the expected leading token IDs, a
+      `BlockRemoved` from forced cache pressure, and replay the same batches.
+      Send a probe after a cache reset to observe `AllBlocksCleared`.
+- [ ] Start two engines with distinct live and replay endpoints and 3,000
+      blocks of 64 tokens apiece. Route through the gateway, verify both replicas
+      serve requests, and check memory on the 16 GB Mac.
+- [ ] Record the wheel, Python version, tokenizer revision, launch arguments,
+      reported block counts and smoke-check results.
 
-vLLM calls macOS support experimental, and its documentation still says there
-are no prebuilt wheels, although the 0.34.0 release has one. If it does not
-work, use the Linux CPU wheel in Docker. If that fails too, call vLLM's
-scheduler directly with fake model output, as its own tests do.
+If the native wheel cannot serve requests, try the pinned Linux CPU wheel in
+Docker. A scheduler-only fixture can exercise the index and decoder while
+CPU-1 waits for a serving engine.
 
-## IX-0: Record the truth for each request
+## IX-0: Record per-request reuse and decision timing
 
-Weeks 3 and 4 compared totals per run, where errors can cancel out. vLLM can
-report the reused tokens of each request (`--enable-prompt-tokens-details`, in
-the last streaming usage chunk), but `vllm bench serve` ignores the field and has no
-option to send requests at given times.
+Send one prompt per request with streaming and
+`stream_options.include_usage=true`. Enable `--enable-prompt-tokens-details`
+in vLLM. The final usage chunk supplies the prompt length and `cached_tokens`.
 
-- [ ] `benchmarks/trace_client.py`: reads a JSONL of prompt, output length and
-      send time. Writes TTFT, latency, `cached_tokens` and request ID.
-- [ ] `benchmarks/event_recorder.py`: saves each replica's raw event stream.
-- [ ] Workloads: B8, U30 (30% unique chat requests), and X (Markdown, Python,
-      JSON and Chinese made from this repo's files).
-- [ ] **Unit:** schedule parsing, and a missing usage chunk is an error.
-- [ ] **Live:** against two mocks, summed `cached_tokens` equals the mocks' hit
-      counters.
-- [ ] **Perf:** against two mocks, requests leave within 5 ms of their schedule
-      at 13 req/s. The comparison with `vllm bench serve` moves to GPU-6.
-- [ ] The job scripts run without Slurm. `common.sh` reads one Slurm variable,
-      the job ID, to choose ports. With a fallback, the same scripts work on a
-      rented machine.
+- [ ] `benchmarks/trace_client.py` reads prompt, output length and scheduled
+      send time from JSONL. Record request ID, selected worker, scheduled and
+      actual send times, TTFT, latency, outcome, prompt tokens and cached
+      tokens. Join to the gateway's route-decision and upstream-release times
+      by request ID. Record absent usage as missing, including on cancellation.
+- [ ] `benchmarks/event_recorder.py` records raw frames with worker, generation,
+      sequence and local receive time. Use a common clock with the gateway.
+      Keep publisher timestamps for diagnosing transport delay.
+- [ ] Use P2, B8 (eight arrivals sharing a fresh prefix), U30 (30% unique
+      chat requests), and X (shared prefixes in Markdown, Python, JSON and
+      Chinese). Record the routeability of each input.
+- [ ] Test schedule parsing, complete SSE usage and missing usage. Against
+      two mocks, reconcile completed requests and cache-hit tokens. At
+      13 req/s, check actual send jitter against the 5 ms target, including B8.
+- [ ] Run the job scripts without Slurm. Give `common.sh` a fallback for its
+      Slurm job ID when choosing ports.
 
 ## CPU-1: Record traces and events
 
-V0 routes with `cost-aware`. P2, B8, U30 and X, two rounds each, at a rate the
-laptop sustains. First find a rate at which several requests overlap, since a
-trace with one request at a time never tests eviction or in-flight prompts.
+Route with cost-aware V0. Record two rounds each of P2, B8, U30 and X at a rate
+the laptop can sustain. Confirm overlapping requests and eviction where the
+workload is intended to create cache pressure.
 
-- [ ] Per replica, summed `cached_tokens` is within 0.1% of the change in
-      `vllm:prefix_cache_hits_total`. If not, stop: the truth is wrong.
-- [ ] Each trace evicts blocks, and has at least four requests in flight for
-      part of the run.
-- [ ] Failure drills on real vLLM: kill and restart an engine, reset its cache,
-      restart the gateway, and cancel requests. Keep these event streams too.
-- [ ] Traces stay in `runs/`. Commit only lengths, timings and hashed keys.
+- [ ] Reconcile summed `cached_tokens` with the change in
+      `vllm:prefix_cache_hits_total` per replica and engine lifetime in clean,
+      drained runs. Investigate a discrepancy over 0.1% before scoring the run.
+      vLLM counts hits at admission, so an interrupted stream may contribute to
+      the counter without a final usage chunk.
+- [ ] Record separate failure drills for cancellation, cache reset, engine
+      restart and gateway restart. Count all outcomes and missing usage, and
+      retain failure requests in the event timeline.
+- [ ] Keep raw traces and event payloads in `runs/`. Commit only sanitized
+      evidence such as lengths, timings and opaque identifiers.
 
-## IX-1: The pure index and the offline replay
+## IX-1: Validate the index and replay routing decisions
 
-Every version sees the same requests in the same order, sent to the same
-replicas, so the comparison is paired by request. V1 uses the real tokenizer
-here, in the vLLM environment.
+Keep the assignments fixed across versions. The serving replica supplies
+`cached_tokens` for each completed request with usage. Use the pinned Qwen3
+tokenizer offline to express each prediction in tokens. Keep the eviction
+policy and effective capacity comparable between V0 and V1 so that V1 tests
+token boundaries. Calibrate V0 capacity on a separate sizing run, freeze it
+before scoring, and keep the documented “tokens × 4” setting as a control.
 
-- [ ] **Unit:** store, remove, duplicate copies, unknown parent, clear, restart,
-      a gap with and without replay. The test uses a random sequence of these
-      and compares with a simple model of the engine's cache.
-- [ ] **Replay:** with all events applied up to the request's engine step, the
-      match equals `cached_tokens` for at least 99% of requests and is never
-      more than one block over. This checks the matching itself.
-- [ ] **Result table:** for V0, V0 at "tokens × 4", V1, V2 and V3, on each
-      workload: mean error, bias, share of over- and under-predictions, and how
-      often the index names the replica with the longest real match. Add the
-      5-second and 60-second timers and the half credit as extra rows.
-- [ ] **Perf (`benchmarks/index_bench.py`):** match, apply and memory at 2, 8
-      and 32 workers, 3,000 to 100,000 blocks each, 16 to 1,024 blocks deep.
-      Report batches and blocks separately.
+- [ ] **Unit checks.** Store, remove, duplicate copies, unknown parents, clear,
+      worker replacement and gaps with and without replay. Compare random
+      sequences to a simple cache model.
+- [ ] **Engine-time replay.** Validate the byte matcher against independently
+      captured cache state immediately before prefix lookup. Apply vLLM's
+      last-token cap and block alignment. Use an instrumented engine run or
+      deterministic fixtures for this check. Wire batches are published after
+      the engine step and lack a per-request lookup boundary. On eligible
+      real requests with a verified lookup boundary, target at least 99% exact
+      matches and investigate any overprediction larger than a block.
+- [ ] **Decision-time replay.** Use only events received before the gateway's
+      pick and speculative requests still outstanding at that time. Compare
+      V0, the documented V0 sizing, V1, V2 and V3 against the selected
+      replica's actual reused tokens. Report coverage, mean absolute error,
+      signed bias, p95 positive error, and the fraction overpredicted by
+      more than one block. Break out bursts, churn and recovery windows.
+- [ ] **Routing decisions.** Replay the policy on the same pre-pick queue
+      snapshot and report where the versions choose different replicas.
+      Score best replica and missed reusable tokens only with independent
+      cache state for every eligible replica. A fixed-route SSE trace labels
+      only the replica that actually served the request.
+- [ ] **U30 coverage.** Score readable completions under real chat-driven
+      cache churn. Report chat coverage separately and retain chat requests
+      in the event timeline.
+- [ ] **Perf.** Use `benchmarks/index_bench.py` to measure match, apply and
+      memory first at two workers with 3,000 blocks each. Keep the 8- and
+      32-worker cases and larger block counts as scaling checks.
 
-**Decision point.** If V0's mean error is under one block (64 tokens) on U30 and
-X as well, routing does not need events. IX-2 and IX-3 are then only worth it
-for the restart case, the missing size setting, and what you learn from them.
-
-**Read closely:** store, remove and match. A bug here looks like a good cache.
+**Decision gate.** Keep calibrated V0 as the default. Defer live event routing
+if V0's mean absolute error and p95 overprediction are both within one block
+on eligible completions in each workload, and there is no recurring routing
+disagreement or recovery deficit worth testing. Proceed to shadow mode if
+V3 consistently reduces large errors on B8, U30 or X and changes decisions,
+or if it demonstrably restores useful cache credit after a gateway restart.
+Use the second CPU round to check that the signal repeats. Describe
+disagreements without all-replica truth as hypotheses for GPU-6. A signed
+average, a gain against the sizing control, or better match accuracy alone
+is insufficient to promote V3.
 
 ## IX-2: Listen in the gateway, route as before
 
@@ -371,12 +403,15 @@ mistake cannot affect traffic. This step adds `--index-feed` and `--index-shadow
       which the README's architecture boundary does not list today. It adds
       `pyzmq` and `msgspec`, imported only when events are on. vLLM imports
       both, so its environment on the cluster has them.
-- [ ] Subscribe first, then ask for a replay from 0, then apply in order. Start
-      and stop it in the app's lifespan, next to `HealthMonitor`.
+- [ ] Subscribe first, buffer live frames during replay, and deduplicate
+      ordered batches within the same engine generation. Start and stop the
+      subscriber in the app's lifespan, next to `HealthMonitor`.
 - [ ] The mock worker publishes the same wire format, with switches to drop,
       repeat and delay batches.
-- [ ] **E2E:** drop, repeat, reset, engine restart and gateway restart. After
-      each, the index holds nothing that the mock does not.
+- [ ] **E2E:** cover loss, duplicates, an idle reset, a gateway restart and an
+      engine restart with reused sequence numbers. Hold an old request past
+      worker replacement and verify that its late release cannot remove a
+      new request's credit.
 - [ ] **Live:** a new `verify` feature file. `/debug/workers` shows observed
       blocks, `complete`, the last sequence number and the age of the last event.
 - [ ] **Perf:** routing p99 stays under 1 ms with 32 KiB prompts (0.68 ms
@@ -385,49 +420,75 @@ mistake cannot affect traffic. This step adds `--index-feed` and `--index-shadow
 
 ## IX-3: Route on observed state
 
-Nothing new to build in the router: the routing view gets `--index-feed events`.
+Enable event routing only after the shadow recovery checks pass. Give a
+worker with uncertain continuity no observed credit until its feed is
+reconciled. Apply the same generation boundary to speculative credit.
 
 - [ ] Startup refuses `events` with `lru`, and `events` without an endpoint for
       every worker.
 - [ ] **Simulator:** add the event delay, B8, the restart and unreadable traffic.
       It reproduces the tables above, and V3 is within 0.5 points of V0's hits on P2, P3 and B8.
-- [ ] **Predictions committed** before GPU-6. The event delay in them is the
-      simulator's, because the CPU cannot measure it.
+- [ ] **Predictions committed** before GPU-6, including the churn workload
+      and the serving margins. Use simulated event delay for the GPU
+      predictions. Label delay measured on CPU as CPU timing.
 
 I left out credit that depends on queue length, because `cost-aware` already
 charges for the queue and would charge twice.
 
-## GPU-6: Measured comparison
+## GPU-6: Paired serving benchmark
 
-`cost-aware`, α = 0.1, three paired rounds, the version that goes first rotates.
+Use two replicas and Week 4's cost-aware settings (α = 0.1, fixed cost
+constants and SLOs). Use identical prompts, output lengths and open-loop
+arrival times within each paired round. Reset or warm the replicas according
+to a fixed recipe for the cell, rotate condition order, and choose the
+calibrated V0 capacity before the measured runs. Keep V0's publisher on in
+the primary comparisons so that V0 and V3 both pay the publishing cost.
 
-| Workload | Conditions | Cells | Prediction |
+| Workload | Conditions per round | Initial cells | Question |
 | --- | --- | ---: | --- |
-| P2 at 13 req/s | V0, V0 at "tokens × 4", V3 | 9 | V3 equals V0. The badly sized V0 loses about 8 points of hits |
-| B8 at 10 req/s | V0, V2, V3, `least-request` | 12 | V2 loses about 12 points of hits to V0. V3 equals V0 |
-| P2 at 10 req/s, gateway restarted, caches kept | V0, V3, second half measured | 6 | V0 recomputes prefixes that V3 still knows about |
-| P2 at 13 req/s, events off | V0 | 3 | Publishing events costs less than 2% goodput |
+| P2 at 13 req/s | Calibrated V0, V3, V0 at “tokens × 4” | 9 | Does V3 preserve serving performance? How much does documented sizing cost? |
+| B8 at 10 req/s | Calibrated V0, V2, V3 | 9 | Does in-flight speculation recover the reuse lost by events alone? |
+| P2 at 10 req/s with a gateway restart | Calibrated V0, V3 | 6 | How much recompute and goodput are lost while the gateway recovers with warm worker caches? |
+| One churn workload, U30 or X | Calibrated V0, V3 | 6 | Does the largest repeatable IX-1 disagreement translate into serving impact? |
+| P2 at 13 req/s, publisher overhead control | Calibrated V0, publishing off, paired with the P2 calibrated V0 above | 3 | What does publishing alone cost with routing held fixed? |
 
-- **Main metrics:** cache hits, uncached prompt tokens computed, and goodput.
-  They vary least between rounds.
-- **Also reported:** p50 and p95 TTFT for the full run and after the first 30
-  seconds, both fixed now. Week 4's p95 mostly measured the cold start.
-- **"No worse" means** that, averaged over paired rounds, V3 loses less than 2%
-  goodput and less than 0.5 points of hits to V0. Week 4's two cache policies
-  differed by up to 1.2% goodput within a round on P2, so three rounds cannot
-  settle anything finer.
-- [ ] Before the matrix, one P2 run with `trace_client.py` and one with
-      `vllm bench serve` agree within 2% goodput.
-- [ ] Report dispatch-to-event time at p50, p95 and p99, and batches per second.
-- [ ] Gateway CPU below 70% of one core, no failures, `complete` true throughout.
+Choose the churn workload and offered rate before measuring GPU results.
+At the gateway restart, keep the engines and publishers running. Send the
+same request schedule through the restart in both conditions and count
+interrupted requests. Report a fixed recovery window measured from the
+restart trigger, plus time to readiness and time to recover usable cache
+credit. For the publishing control, keep routing and recorder settings
+fixed and leave the publisher drain attached in the enabled case.
+
+- **Primary measurements.** Per-round SLO goodput, cached share of prompt
+  tokens, uncached prefill tokens, and failed or interrupted requests.
+  Use Week 4's 1,000 ms TTFT and 40 ms TPOT thresholds. Report full-run
+  p50/p95 TTFT and the fixed post-30-second window. Report recovery-window
+  TTFT for the restart cell.
+- **Serving margins.** Compare V3 with calibrated V0 on each workload. Allow
+  up to 2% relative goodput loss and 0.5 percentage points of cache-hit loss.
+  Show paired deltas, their range and uncertainty. Start with three paired
+  rounds. If uncertainty crosses a margin, add paired rounds in the affected
+  cells and call the result inconclusive if it still crosses. Use the round
+  as the unit of replication.
+- [ ] Before the matrix, pilot the trace client against `vllm bench serve`
+      on the same P2 inputs and offered load. Check completions, token
+      accounting, dispatch jitter and goodput within 2%.
+- [ ] Report p50/p95/p99 dispatch-to-event time using a known request-to-block
+      association, batches per second, gateway routing p99 and gateway CPU.
+      Check no unexpected failures, no unexplained gaps, and expected
+      completeness during normal operation. During the restart cell, verify
+      fallback and recovery separately.
 
 ## IX-4: Report and default
 
-- [ ] Report 05: one table per workload with V0 to V3 as columns. V1 has
-      accuracy columns only.
-- [ ] Make V3 the default if it was more accurate in IX-1 and no worse in GPU-6.
-      Otherwise keep V0, say so, and fix its sizing advice in `README.md` and
-      `gateway/__main__.py`.
+- [ ] Report 05 includes coverage, decision-time error by workload, paired
+      serving deltas, the publishing control, and recovery time. V1 appears
+      in the accuracy tables only.
+- [ ] Make V3 the default only after the recovery checks and serving margins
+      pass, and the event feed shows a concrete routing or recovery benefit
+      over calibrated V0. Keep V0 for an inconclusive result and correct its
+      sizing guidance in `README.md` and `gateway/__main__.py`.
 
 ## Not in this plan
 
