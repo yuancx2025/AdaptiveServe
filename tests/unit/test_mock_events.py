@@ -384,6 +384,7 @@ def test_a_request_can_ask_to_report_what_it_reuses(serve, addresses, listen) ->
     (first, created), (second, reused) = listener.heard(), listener.heard()
     assert (first, second) == (listener.next, listener.next + 1), "only the last request reported anything"
     assert msgspec.msgpack.decode(reused)[1] == msgspec.msgpack.decode(created)[1]
+    assert listener.heard(0.2) is None
 
 
 def test_thousands_of_batches_arrive_live_and_in_a_replay(addresses, listen) -> None:

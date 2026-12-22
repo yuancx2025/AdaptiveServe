@@ -8,7 +8,8 @@
 #
 # WORKLOAD is P2, B8, U30 or X (benchmarks/trace_workloads.py). With
 # RESTART_GATEWAY_AFTER=SECONDS the gateway is killed and started again that long
-# after the first request, with the engines' caches kept. OUT_DIR gets
+# after the client started, with the engines' caches kept. RESTART_ENGINE_AFTER
+# does the same to engine b, which comes back empty. OUT_DIR gets
 # workload.jsonl, trace.jsonl, frames.jsonl, gateway.log and manifest.json. They
 # contain prompts: keep them in runs/.
 set -euo pipefail
@@ -52,7 +53,9 @@ PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1 "$VLLM_PY" -m benchmarks.trace_worklo
   --requests "$REQUESTS" --rate "$RATE" --seed "$SEED" --out "$OUT/workload.jsonl" "$@"
 
 A=$(free_port) B=$(free_port) GW=$(free_port)
-PIDS+=("$(scripts/cpu-vllm.sh "$SOCKETS" a "$A" "$BLOCKS")" "$(scripts/cpu-vllm.sh "$SOCKETS" b "$B" "$BLOCKS")")
+PIDS+=("$(scripts/cpu-vllm.sh "$SOCKETS" a "$A" "$BLOCKS")")
+ENGINE_B=$(scripts/cpu-vllm.sh "$SOCKETS" b "$B" "$BLOCKS")
+PIDS+=("$ENGINE_B")
 wait_for "http://127.0.0.1:$A/health"
 wait_for "http://127.0.0.1:$B/health"
 
@@ -83,6 +86,15 @@ if [[ -n ${RESTART_GATEWAY_AFTER:-} ]]; then
   wait "$GATEWAY" 2>/dev/null || true
   start_gateway
 fi
+if [[ -n ${RESTART_ENGINE_AFTER:-} ]]; then
+  sleep "$RESTART_ENGINE_AFTER"
+  # The API server and its engine process: a crash takes both.
+  pkill -9 -P "$ENGINE_B" || true
+  kill -9 "$ENGINE_B" || true
+  mv "$SOCKETS/b.log" "$SOCKETS/b-before.log"
+  ENGINE_B=$(scripts/cpu-vllm.sh "$SOCKETS" b "$B" "$BLOCKS")
+  PIDS+=("$ENGINE_B")
+fi
 wait "$CLIENT" || echo "the client exited with $?" >&2
 curl -fsS "http://127.0.0.1:$GW/debug/workers" >"$OUT/workers.json"
 sleep 1.5   # the last batches, and one check that nothing is missing
@@ -99,7 +111,8 @@ json.dump({
     "model": "Qwen3, one layer, random weights", "tokenizer": "Qwen3-8B", "engines": 2, "blocks_per_engine": $BLOCKS, "block_tokens": 64,
     "workload": "$WORKLOAD", "workload_args": "$*".split(), "rate": $RATE, "requests": $REQUESTS, "seed": $SEED,
     "gateway": {"policy": "cost-aware", "queue_weight": 0.1, "prefix_index_bytes": $INDEX_BYTES, "bytes_per_token": $BYTES_PER_TOKEN},
-    "gateway_restarted_after_s": ${RESTART_GATEWAY_AFTER:-None}, "events": "$RECORDING",
+    "gateway_restarted_after_s": ${RESTART_GATEWAY_AFTER:-None}, "engine_b_restarted_after_s": ${RESTART_ENGINE_AFTER:-None},
+    "event_buffer": ${KV_BUFFER_STEPS:-100000}, "events": "$RECORDING",
     "machine": platform.platform(), "python": platform.python_version(),
     "commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain")),
 }, open(sys.argv[1], "w"), indent=1)

@@ -25,10 +25,11 @@ UNREADABLE = {"not-an-object": b"[1]", "not-utf-8": b'{"choices": [{"text": "\xf
 
 @pytest.fixture(autouse=True)
 def file_limit() -> Iterator[None]:
-    """Every test starts with macOS's limit on open files, whatever this
-    machine's is. main() raises it for the process, so it is put back."""
+    """Every test starts with macOS's limit on open files, or this machine's if
+    that is lower. main() raises it for the process, so it is put back."""
     before = resource.getrlimit(resource.RLIMIT_NOFILE)
-    resource.setrlimit(resource.RLIMIT_NOFILE, (256, before[1]))
+    low = 256 if before[1] == resource.RLIM_INFINITY else min(256, before[1])
+    resource.setrlimit(resource.RLIMIT_NOFILE, (low, before[1]))
     yield
     resource.setrlimit(resource.RLIMIT_NOFILE, before)
 
@@ -217,6 +218,9 @@ def test_requests_go_out_on_time_whatever_the_others_do(serve, tmp_path, monkeyp
     """More requests than httpx opens connections for by default. Both ends of
     them are in this process, so they are also more files than it may open when
     the client starts. None gets an answer until the last one has arrived."""
+    hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+    if hard != resource.RLIM_INFINITY and hard < 400:
+        pytest.skip(f"needs about 300 open files, and this machine allows {hard}")
     n, arrived, everyone = 130, 0, None
 
     async def upstream(scope, receive, send) -> None:

@@ -136,10 +136,10 @@ cache hits / p95 TTFT.
   gave the same value as today's `PrefixIndex` for every metric in 30 of 30
   runs.
 
-Two settings stay out of the gateway and run only in the simulator and the
-offline replay. A **timer** matched `in-flight` at 5 seconds and was less accurate
-at 60, and it adds a number to tune. A **partial credit** of 0.5 for guesses lost
-5 points of hits on B8. Each is a few lines to add if a real trace disagrees.
+Two settings stay out of the gateway. Both were tried in a throwaway simulation.
+A **timer** matched `in-flight` at 5 seconds and was less accurate at 60, and it
+adds a number to tune. A **partial credit** of 0.5 for guesses lost 5 points of
+hits on B8.
 
 **Switches are set at startup, not while running.** A view that has just been
 switched starts with empty guesses, and a run with two settings in it cannot be
