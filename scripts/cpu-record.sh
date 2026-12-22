@@ -97,6 +97,9 @@ if [[ -n ${RESTART_ENGINE_AFTER:-} ]]; then
 fi
 wait "$CLIENT" || echo "the client exited with $?" >&2
 curl -fsS "http://127.0.0.1:$GW/debug/workers" >"$OUT/workers.json"
+# vLLM's own totals, to check the per-request numbers against.
+curl -fsS "http://127.0.0.1:$A/metrics" | grep -E '^vllm:prefix_cache_(queries|hits)_total' >"$OUT/a.metrics" || true
+curl -fsS "http://127.0.0.1:$B/metrics" | grep -E '^vllm:prefix_cache_(queries|hits)_total' >"$OUT/b.metrics" || true
 sleep 1.5   # the last batches, and one check that nothing is missing
 kill -TERM "$RECORDER"
 wait "$RECORDER" && RECORDING=complete || RECORDING=incomplete

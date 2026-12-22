@@ -1,8 +1,9 @@
 # KV events plan: let the gateway listen to vLLM's cache
 
 Written December 22, 2026. EV-1 to EV-5 are built, off by default. On real vLLM,
-the gateway's own listener and index matched `cached_tokens` on 270 of 270
-requests with ordinary text, one at a time (`benchmarks/vllm_index_check.py`).
+the gateway's own index was exact for 99.7% of 14,800 requests at the moment vLLM
+looked them up, and one block too long for the rest
+([results](kv-indexer.md#ix-1-validate-the-index-and-replay-routing-decisions)).
 
 **Goal.** Add the missing half of the KV indexer, so that V0, V2 and V3 are
 three settings of one gateway.
@@ -197,16 +198,20 @@ Three first ideas failed, and the design above avoids them:
   a replay that missed the beginning knew 0 of the 960 blocks of the 20 most used
   prefixes.
   - We set `buffer_steps` to 100,000. At 0.9 to 1.5 KB per batch that is roughly
-    90 to 150 MB per replica. The default of 10,000 lasts an estimated 13 to 26
-    minutes at 13 req/s on two replicas.
+    90 to 150 MB per replica. Real vLLM sent 1.5 batches per request, so at 13
+    req/s on two replicas that lasts about 3 hours, and the default of 10,000
+    about 17 minutes.
+  - On real vLLM, a gateway that restarted with only the last 300 batches missed
+    the prefix for half of all requests, and did not recover. V0 recovers in 10
+    seconds.
   - `/debug/workers` shows `complete: false` when it happens. A benchmark run
     with an incomplete worker is not valid.
 - **Chat requests still match nothing.** The gateway cannot read them, as today.
   Their blocks do appear in the index, so evictions they cause are seen.
 - **A match can be too long, nearly always by one block.** The engine compares
   tokens, and the same text can become other tokens in a new prompt. A cached
-  block ends with "cat", and the new prompt says "category". With ordinary text
-  this hit 0.1 to 3% of matching requests in a review. It can be more than a
+  block ends with "cat", and the new prompt says "category". On real vLLM this hit
+  49 of 14,800 requests, always by one block. It can be more than a
   block when a prompt repeats text the model generated in unusual tokens, which
   a model with random weights does all the time.
 - **Some text matches too short.** Qwen3 rewrites characters typed as a letter
@@ -298,7 +303,7 @@ mistake cannot affect traffic.
 - [x] **Live:** a new `verify` feature file. `/debug/workers` shows blocks,
       `complete`, the generation, the last number, and the age of the last event.
 - [x] **Perf:** routing p99 under 1 ms with 32 KB prompts and all three views on.
-      If it goes over, stop hashing prompts twice.
+      It is 0.37 ms on a laptop, and 0.33 ms for V3 alone.
 
 ### EV-5: Route on events
 
@@ -325,6 +330,7 @@ measurements.
 
 - A different default, and any claim about speed. Both need the measurements.
 - Matching chat requests, which means rendering the chat template as vLLM does.
-- Falling back to V0's guess while a worker is incomplete. It would soften the
-  restart limit, but the larger buffer is enough for our runs.
+- Falling back to V0's guess while a worker is incomplete. The larger buffer is
+  enough for our runs, but **events should not become the default without this**:
+  a gateway that restarts after a few hours would do worse than V0 for good.
 - Other engines, a shared index service, or more than one gateway.

@@ -8,7 +8,9 @@ compares what the index says just before each request with the cached_tokens
 vLLM reports for it. It uses the gateway's own listener and index. The engine
 needs --enable-prompt-tokens-details, and should be idle and not shared.
 
-Exits 1 if any answer was too long, or if ordinary text matched too short. Text
+Exits 1 if an answer was too long by more than one block, or if ordinary text
+matched too short. One block too long is the known limit of matching text: a
+cached block ends in the middle of what the new prompt has as one token. Text
 that Qwen3 rewrites before tokenizing is expected to match too short. The
 prompts are cut from this repository. Not part of `make test`: CI has no vLLM.
 """
@@ -80,6 +82,25 @@ class Check:
         await asyncio.sleep(0.02)  # the batch of this step is published right after the answer
         return usage["prompt_tokens"], (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
 
+    async def cancel(self, prompts: list[str]) -> int:
+        """Sends them together and hangs up at different moments, during
+        prefill and while tokens arrive. Returns how many were cut off."""
+
+        async def hang_up(prompt: str, after: float) -> bool:
+            body = {"model": self.model, "prompt": prompt, "max_tokens": 200, "ignore_eos": True, "stream": True}
+            try:
+                async with asyncio.timeout(after):
+                    async with self.client.stream("POST", "/v1/completions", json=body) as r:
+                        async for _ in r.aiter_raw():
+                            pass
+                return False
+            except TimeoutError:
+                return True
+
+        cut = await asyncio.gather(*(hang_up(p, 0.01 + 0.02 * n) for n, p in enumerate(prompts)))
+        await asyncio.sleep(1.5)  # vLLM notices, and the listener asks whether it missed something
+        return sum(cut)
+
     def blocks_known(self, prompt: str) -> int:
         """Whole blocks of the prompt the index says are cached."""
         text = prompt.encode()
@@ -92,17 +113,19 @@ class Check:
     async def compare(
         self, name: str, prompts: list[str], chat: list[str] | None = None, report: bool = False
     ) -> tuple[int, int]:
-        exact = over = under = cached = total = 0
+        exact = one_over = over = under = cached = total = 0
         for n, prompt in enumerate(prompts):
             if chat and n % 2:
                 await self.ask(chat=chat[n % len(chat)])
             known = self.blocks_known(prompt)
             tokens, hit = await self.ask(prompt, report=report and n % 3 == 0)
             exact += known * BLOCK_TOKENS == hit
-            over += known * BLOCK_TOKENS > hit
+            one_over += known * BLOCK_TOKENS == hit + BLOCK_TOKENS
+            over += known * BLOCK_TOKENS > hit + BLOCK_TOKENS
             under += known * BLOCK_TOKENS < hit
             cached, total = cached + hit, total + tokens
-        print(f"{name:32} {len(prompts):4} requests  exact {exact:4}  too long {over}  too short {under}"
+        print(f"{name:32} {len(prompts):4} requests  exact {exact:4}  a block too long {one_over}  more {over}"
+              f"  too short {under}"
               f"  (vLLM reused {cached / total:.0%} of the prompt tokens)", flush=True)  # fmt: skip
         return over, under
 
@@ -129,6 +152,14 @@ async def run(args: argparse.Namespace) -> bool:
             prompts = shared_prefix_prompts(text, args.requests, 5, args.prefix_chars, rng)
             o, u = await check.compare("reused blocks announced again", prompts, report=True)
             over, under = over + o, under + u
+            cut = await check.cancel(shared_prefix_prompts(text, 20, 20, args.prefix_chars, rng))
+            prompts = shared_prefix_prompts(text, 20, 5, args.prefix_chars, rng)
+            o, u = await check.compare(f"after {cut} of 20 were cancelled", prompts)
+            over, under = over + o, under + u
+            if (await client.post("/reset_prefix_cache")).status_code == 200:  # needs VLLM_SERVER_DEV_MODE=1
+                await check.ask("The first request after a reset brings the news of it.")
+                o, u = await check.compare("after a cache reset", prompts)
+                over, under = over + o, under + u
             accents = "Le café à côté de l'école a été rénové après l'été. " * 60
             o, _ = await check.compare(
                 "accents as separate characters", [unicodedata.normalize("NFD", accents) + str(n) for n in range(4)]

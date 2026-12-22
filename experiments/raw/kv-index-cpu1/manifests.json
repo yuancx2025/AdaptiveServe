@@ -1,0 +1,425 @@
+{
+ "B8-r1": {
+  "what": "real vLLM 0.34.0 cache, CPU timing",
+  "engine": [
+   "0.34.0+cpu"
+  ],
+  "model": "Qwen3, one layer, random weights",
+  "tokenizer": "Qwen3-8B",
+  "engines": 2,
+  "blocks_per_engine": 3000,
+  "block_tokens": 64,
+  "workload": "B8",
+  "workload_args": [],
+  "rate": 40,
+  "requests": 2000,
+  "seed": 301,
+  "gateway": {
+   "policy": "cost-aware",
+   "queue_weight": 0.1,
+   "prefix_index_bytes": 1394577,
+   "bytes_per_token": 7.25
+  },
+  "gateway_restarted_after_s": null,
+  "engine_b_restarted_after_s": null,
+  "event_buffer": 100000,
+  "events": "complete",
+  "machine": "laptop, Apple M5, 16 GB",
+  "python": "3.12.12",
+  "commit": "dd5e6f98764dda6b16c0a382d74f9c3c10e979ac",
+  "dirty": false
+ },
+ "B8-r2": {
+  "what": "real vLLM 0.34.0 cache, CPU timing",
+  "engine": [
+   "0.34.0+cpu"
+  ],
+  "model": "Qwen3, one layer, random weights",
+  "tokenizer": "Qwen3-8B",
+  "engines": 2,
+  "blocks_per_engine": 3000,
+  "block_tokens": 64,
+  "workload": "B8",
+  "workload_args": [],
+  "rate": 40,
+  "requests": 2000,
+  "seed": 302,
+  "gateway": {
+   "policy": "cost-aware",
+   "queue_weight": 0.1,
+   "prefix_index_bytes": 1394577,
+   "bytes_per_token": 7.25
+  },
+  "gateway_restarted_after_s": null,
+  "engine_b_restarted_after_s": null,
+  "event_buffer": 100000,
+  "events": "complete",
+  "machine": "laptop, Apple M5, 16 GB",
+  "python": "3.12.12",
+  "commit": "dd5e6f98764dda6b16c0a382d74f9c3c10e979ac",
+  "dirty": false
+ },
+ "P2-engine-crash": {
+  "what": "real vLLM 0.34.0 cache, CPU timing",
+  "engine": [
+   "0.34.0+cpu"
+  ],
+  "model": "Qwen3, one layer, random weights",
+  "tokenizer": "Qwen3-8B",
+  "engines": 2,
+  "blocks_per_engine": 3000,
+  "block_tokens": 64,
+  "workload": "P2",
+  "workload_args": [],
+  "rate": 30,
+  "requests": 2400,
+  "seed": 331,
+  "gateway": {
+   "policy": "cost-aware",
+   "queue_weight": 0.1,
+   "prefix_index_bytes": 1394577,
+   "bytes_per_token": 7.25
+  },
+  "gateway_restarted_after_s": null,
+  "engine_b_restarted_after_s": 15,
+  "event_buffer": 100000,
+  "events": "complete",
+  "machine": "laptop, Apple M5, 16 GB",
+  "python": "3.12.12",
+  "commit": "dd5e6f98764dda6b16c0a382d74f9c3c10e979ac",
+  "dirty": false
+ },
+ "P2-gateway-restart-r1": {
+  "what": "real vLLM 0.34.0 cache, CPU timing",
+  "engine": [
+   "0.34.0+cpu"
+  ],
+  "model": "Qwen3, one layer, random weights",
+  "tokenizer": "Qwen3-8B",
+  "engines": 2,
+  "blocks_per_engine": 3000,
+  "block_tokens": 64,
+  "workload": "P2",
+  "workload_args": [],
+  "rate": 40,
+  "requests": 2000,
+  "seed": 311,
+  "gateway": {
+   "policy": "cost-aware",
+   "queue_weight": 0.1,
+   "prefix_index_bytes": 1394577,
+   "bytes_per_token": 7.25
+  },
+  "gateway_restarted_after_s": 25,
+  "engine_b_restarted_after_s": null,
+  "event_buffer": 100000,
+  "events": "complete",
+  "machine": "laptop, Apple M5, 16 GB",
+  "python": "3.12.12",
+  "commit": "dd5e6f98764dda6b16c0a382d74f9c3c10e979ac",
+  "dirty": false
+ },
+ "P2-gateway-restart-r2": {
+  "what": "real vLLM 0.34.0 cache, CPU timing",
+  "engine": [
+   "0.34.0+cpu"
+  ],
+  "model": "Qwen3, one layer, random weights",
+  "tokenizer": "Qwen3-8B",
+  "engines": 2,
+  "blocks_per_engine": 3000,
+  "block_tokens": 64,
+  "workload": "P2",
+  "workload_args": [],
+  "rate": 40,
+  "requests": 2000,
+  "seed": 312,
+  "gateway": {
+   "policy": "cost-aware",
+   "queue_weight": 0.1,
+   "prefix_index_bytes": 1394577,
+   "bytes_per_token": 7.25
+  },
+  "gateway_restarted_after_s": 25,
+  "engine_b_restarted_after_s": null,
+  "event_buffer": 100000,
+  "events": "complete",
+  "machine": "laptop, Apple M5, 16 GB",
+  "python": "3.12.12",
+  "commit": "dd5e6f98764dda6b16c0a382d74f9c3c10e979ac",
+  "dirty": false
+ },
+ "P2-gateway-restart-small-buffer": {
+  "what": "real vLLM 0.34.0 cache, CPU timing",
+  "engine": [
+   "0.34.0+cpu"
+  ],
+  "model": "Qwen3, one layer, random weights",
+  "tokenizer": "Qwen3-8B",
+  "engines": 2,
+  "blocks_per_engine": 3000,
+  "block_tokens": 64,
+  "workload": "P2",
+  "workload_args": [],
+  "rate": 40,
+  "requests": 2000,
+  "seed": 321,
+  "gateway": {
+   "policy": "cost-aware",
+   "queue_weight": 0.1,
+   "prefix_index_bytes": 1394577,
+   "bytes_per_token": 7.25
+  },
+  "gateway_restarted_after_s": 25,
+  "engine_b_restarted_after_s": null,
+  "event_buffer": 300,
+  "events": "complete",
+  "machine": "laptop, Apple M5, 16 GB",
+  "python": "3.12.12",
+  "commit": "dd5e6f98764dda6b16c0a382d74f9c3c10e979ac",
+  "dirty": false
+ },
+ "P2-r1": {
+  "what": "real vLLM 0.34.0 cache, CPU timing",
+  "engine": [
+   "0.34.0+cpu"
+  ],
+  "model": "Qwen3, one layer, random weights",
+  "tokenizer": "Qwen3-8B",
+  "engines": 2,
+  "blocks_per_engine": 3000,
+  "block_tokens": 64,
+  "workload": "P2",
+  "workload_args": [],
+  "rate": 40,
+  "requests": 2000,
+  "seed": 301,
+  "gateway": {
+   "policy": "cost-aware",
+   "queue_weight": 0.1,
+   "prefix_index_bytes": 1394577,
+   "bytes_per_token": 7.25
+  },
+  "gateway_restarted_after_s": null,
+  "engine_b_restarted_after_s": null,
+  "event_buffer": 100000,
+  "events": "complete",
+  "machine": "laptop, Apple M5, 16 GB",
+  "python": "3.12.12",
+  "commit": "dd5e6f98764dda6b16c0a382d74f9c3c10e979ac",
+  "dirty": false
+ },
+ "P2-r2": {
+  "what": "real vLLM 0.34.0 cache, CPU timing",
+  "engine": [
+   "0.34.0+cpu"
+  ],
+  "model": "Qwen3, one layer, random weights",
+  "tokenizer": "Qwen3-8B",
+  "engines": 2,
+  "blocks_per_engine": 3000,
+  "block_tokens": 64,
+  "workload": "P2",
+  "workload_args": [],
+  "rate": 40,
+  "requests": 2000,
+  "seed": 302,
+  "gateway": {
+   "policy": "cost-aware",
+   "queue_weight": 0.1,
+   "prefix_index_bytes": 1394577,
+   "bytes_per_token": 7.25
+  },
+  "gateway_restarted_after_s": null,
+  "engine_b_restarted_after_s": null,
+  "event_buffer": 100000,
+  "events": "complete",
+  "machine": "laptop, Apple M5, 16 GB",
+  "python": "3.12.12",
+  "commit": "dd5e6f98764dda6b16c0a382d74f9c3c10e979ac",
+  "dirty": false
+ },
+ "U30-r1": {
+  "what": "real vLLM 0.34.0 cache, CPU timing",
+  "engine": [
+   "0.34.0+cpu"
+  ],
+  "model": "Qwen3, one layer, random weights",
+  "tokenizer": "Qwen3-8B",
+  "engines": 2,
+  "blocks_per_engine": 3000,
+  "block_tokens": 64,
+  "workload": "U30",
+  "workload_args": [],
+  "rate": 40,
+  "requests": 2000,
+  "seed": 301,
+  "gateway": {
+   "policy": "cost-aware",
+   "queue_weight": 0.1,
+   "prefix_index_bytes": 1394577,
+   "bytes_per_token": 7.25
+  },
+  "gateway_restarted_after_s": null,
+  "engine_b_restarted_after_s": null,
+  "event_buffer": 100000,
+  "events": "complete",
+  "machine": "laptop, Apple M5, 16 GB",
+  "python": "3.12.12",
+  "commit": "dd5e6f98764dda6b16c0a382d74f9c3c10e979ac",
+  "dirty": false
+ },
+ "U30-r2": {
+  "what": "real vLLM 0.34.0 cache, CPU timing",
+  "engine": [
+   "0.34.0+cpu"
+  ],
+  "model": "Qwen3, one layer, random weights",
+  "tokenizer": "Qwen3-8B",
+  "engines": 2,
+  "blocks_per_engine": 3000,
+  "block_tokens": 64,
+  "workload": "U30",
+  "workload_args": [],
+  "rate": 40,
+  "requests": 2000,
+  "seed": 302,
+  "gateway": {
+   "policy": "cost-aware",
+   "queue_weight": 0.1,
+   "prefix_index_bytes": 1394577,
+   "bytes_per_token": 7.25
+  },
+  "gateway_restarted_after_s": null,
+  "engine_b_restarted_after_s": null,
+  "event_buffer": 100000,
+  "events": "complete",
+  "machine": "laptop, Apple M5, 16 GB",
+  "python": "3.12.12",
+  "commit": "dd5e6f98764dda6b16c0a382d74f9c3c10e979ac",
+  "dirty": false
+ },
+ "X-r1": {
+  "what": "real vLLM 0.34.0 cache, CPU timing",
+  "engine": [
+   "0.34.0+cpu"
+  ],
+  "model": "Qwen3, one layer, random weights",
+  "tokenizer": "Qwen3-8B",
+  "engines": 2,
+  "blocks_per_engine": 3000,
+  "block_tokens": 64,
+  "workload": "X",
+  "workload_args": [],
+  "rate": 40,
+  "requests": 2000,
+  "seed": 301,
+  "gateway": {
+   "policy": "cost-aware",
+   "queue_weight": 0.1,
+   "prefix_index_bytes": 1394577,
+   "bytes_per_token": 7.25
+  },
+  "gateway_restarted_after_s": null,
+  "engine_b_restarted_after_s": null,
+  "event_buffer": 100000,
+  "events": "complete",
+  "machine": "laptop, Apple M5, 16 GB",
+  "python": "3.12.12",
+  "commit": "dd5e6f98764dda6b16c0a382d74f9c3c10e979ac",
+  "dirty": false
+ },
+ "X-r2": {
+  "what": "real vLLM 0.34.0 cache, CPU timing",
+  "engine": [
+   "0.34.0+cpu"
+  ],
+  "model": "Qwen3, one layer, random weights",
+  "tokenizer": "Qwen3-8B",
+  "engines": 2,
+  "blocks_per_engine": 3000,
+  "block_tokens": 64,
+  "workload": "X",
+  "workload_args": [],
+  "rate": 40,
+  "requests": 2000,
+  "seed": 302,
+  "gateway": {
+   "policy": "cost-aware",
+   "queue_weight": 0.1,
+   "prefix_index_bytes": 1394577,
+   "bytes_per_token": 7.25
+  },
+  "gateway_restarted_after_s": null,
+  "engine_b_restarted_after_s": null,
+  "event_buffer": 100000,
+  "events": "complete",
+  "machine": "laptop, Apple M5, 16 GB",
+  "python": "3.12.12",
+  "commit": "dd5e6f98764dda6b16c0a382d74f9c3c10e979ac",
+  "dirty": false
+ },
+ "reconcile": {
+  "what": "real vLLM 0.34.0 cache, CPU timing",
+  "engine": [
+   "0.34.0+cpu"
+  ],
+  "model": "Qwen3, one layer, random weights",
+  "tokenizer": "Qwen3-8B",
+  "engines": 2,
+  "blocks_per_engine": 3000,
+  "block_tokens": 64,
+  "workload": "U30",
+  "workload_args": [],
+  "rate": 40,
+  "requests": 600,
+  "seed": 341,
+  "gateway": {
+   "policy": "cost-aware",
+   "queue_weight": 0.1,
+   "prefix_index_bytes": 1394577,
+   "bytes_per_token": 7.25
+  },
+  "gateway_restarted_after_s": null,
+  "engine_b_restarted_after_s": null,
+  "event_buffer": 100000,
+  "events": "complete",
+  "machine": "laptop, Apple M5, 16 GB",
+  "python": "3.12.12",
+  "commit": "dd5e6f98764dda6b16c0a382d74f9c3c10e979ac",
+  "dirty": true
+ },
+ "sizing": {
+  "what": "real vLLM 0.34.0 cache, CPU timing",
+  "engine": [
+   "0.34.0+cpu"
+  ],
+  "model": "Qwen3, one layer, random weights",
+  "tokenizer": "Qwen3-8B",
+  "engines": 2,
+  "blocks_per_engine": 3000,
+  "block_tokens": 64,
+  "workload": "P2",
+  "workload_args": [
+   "--prefixes",
+   "160"
+  ],
+  "rate": 30,
+  "requests": 2000,
+  "seed": 200,
+  "gateway": {
+   "policy": "cost-aware",
+   "queue_weight": 0.1,
+   "prefix_index_bytes": 1392000,
+   "bytes_per_token": 7.25
+  },
+  "gateway_restarted_after_s": null,
+  "engine_b_restarted_after_s": null,
+  "event_buffer": 100000,
+  "events": "complete",
+  "machine": "laptop, Apple M5, 16 GB",
+  "python": "3.12.12",
+  "commit": "dd5e6f98764dda6b16c0a382d74f9c3c10e979ac",
+  "dirty": false
+ }
+}

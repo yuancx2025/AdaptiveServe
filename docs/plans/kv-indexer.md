@@ -1,8 +1,9 @@
 # KV indexer plan: from guessed to observed cache state
 
-Written December 22, 2026. SW-0 is built, and CPU-0 passed on macOS. The
-event-driven gateway and GPU-6 comparison are still planned. Building the event
-feed has its own plan, [kv-events.md](kv-events.md).
+Written December 22, 2026. Everything up to the GPU session is built and measured
+on real vLLM with CPU timing. **IX-1's gate passed: events are worth testing, and
+V0 stays the default.** GPU-6 is still planned. Building the event feed has its
+own plan, [kv-events.md](kv-events.md).
 
 **Question.** The gateway guesses what each replica has cached from the prompts
 it sent there. vLLM can publish what it really stores and evicts. How much
@@ -288,22 +289,28 @@ Send one prompt per request with streaming and
 `stream_options.include_usage=true`. Enable `--enable-prompt-tokens-details`
 in vLLM. The final usage chunk supplies the prompt length and `cached_tokens`.
 
-- [ ] `benchmarks/trace_client.py` reads prompt, output length and scheduled
+- [x] `benchmarks/trace_client.py` reads prompt, output length and scheduled
       send time from JSONL. Record request ID, selected worker, scheduled and
       actual send times, TTFT, latency, outcome, prompt tokens and cached
       tokens. Join to the gateway's route-decision and upstream-release times
       by request ID. Record absent usage as missing, including on cancellation.
-- [ ] `benchmarks/event_recorder.py` records raw frames with worker, generation,
+- [x] `benchmarks/event_recorder.py` records raw frames with worker, generation,
       sequence and local receive time. Use a common clock with the gateway.
       Keep publisher timestamps for diagnosing transport delay.
-- [ ] Use P2, B8 (eight arrivals sharing a fresh prefix), U30 (30% unique
+- [x] Use P2, B8 (eight arrivals sharing a fresh prefix), U30 (30% unique
       chat requests), and X (shared prefixes in Markdown, Python, JSON and
       Chinese). Record the routeability of each input.
-- [ ] Test schedule parsing, complete SSE usage and missing usage. Against
+- [x] Test schedule parsing, complete SSE usage and missing usage. Against
       two mocks, reconcile completed requests and cache-hit tokens. At
       13 req/s, check actual send jitter against the 5 ms target, including B8.
-- [ ] Run the job scripts without Slurm. Give `common.sh` a fallback for its
+- [x] Run the job scripts without Slurm. Give `common.sh` a fallback for its
       Slurm job ID when choosing ports.
+
+**Result (December 22, 2026).** Built, with `scripts/cpu-record.sh` to run all of
+it on two CPU engines. The recorder is the gateway's own listener with a file. One
+target is not met: with two engines on the same laptop, sends were late by 6 to 21
+ms at p99, not 5. The recordings have the real send and routing times, so this
+does not affect the scores.
 
 ## CPU-1: Record traces and events
 
@@ -311,16 +318,27 @@ Route with cost-aware V0. Record two rounds each of P2, B8, U30 and X at a rate
 the laptop can sustain. Confirm overlapping requests and eviction where the
 workload is intended to create cache pressure.
 
-- [ ] Reconcile summed `cached_tokens` with the change in
+- [x] Reconcile summed `cached_tokens` with the change in
       `vllm:prefix_cache_hits_total` per replica and engine lifetime in clean,
       drained runs. Investigate a discrepancy over 0.1% before scoring the run.
       vLLM counts hits at admission, so an interrupted stream may contribute to
       the counter without a final usage chunk.
-- [ ] Record separate failure drills for cancellation, cache reset, engine
+- [x] Record separate failure drills for cancellation, cache reset, engine
       restart and gateway restart. Count all outcomes and missing usage, and
       retain failure requests in the event timeline.
-- [ ] Keep raw traces and event payloads in `runs/`. Commit only sanitized
+- [x] Keep raw traces and event payloads in `runs/`. Commit only sanitized
       evidence such as lengths, timings and opaque identifiers.
+
+**Result (December 22, 2026).** Two rounds each of P2, B8, U30 and X, 2,000 requests
+at 40 req/s, and four drills. Evidence is in
+[experiments/raw/kv-index-cpu1](../../experiments/raw/kv-index-cpu1).
+
+- Summed over requests, `cached_tokens` equals vLLM's own counters exactly on both
+  engines (581,888 and 525,312 tokens).
+- No event was missing in any recording, including one with an engine killed and
+  restarted halfway.
+- After cancelled requests and after a cache reset, the index still agreed with
+  vLLM on 40 of 40 requests (`benchmarks/vllm_index_check.py`).
 
 ## IX-1: Validate the index and replay routing decisions
 
@@ -331,29 +349,29 @@ policy and effective capacity comparable between V0 and V1 so that V1 tests
 token boundaries. Calibrate V0 capacity on a separate sizing run, freeze it
 before scoring, and keep the documented “tokens × 4” setting as a control.
 
-- [ ] **Unit checks.** In EV-1 and EV-2.
-- [ ] **Engine-time replay.** Validate the byte matcher against independently
+- [x] **Unit checks.** In EV-1 and EV-2.
+- [x] **Engine-time replay.** Validate the byte matcher against independently
       captured cache state immediately before prefix lookup. Apply vLLM's
       last-token cap and block alignment. Use an instrumented engine run or
       deterministic fixtures for this check. Wire batches are published after
       the engine step and lack a per-request lookup boundary. On eligible
       real requests with a verified lookup boundary, target at least 99% exact
       matches and investigate any overprediction larger than a block.
-- [ ] **Decision-time replay.** Use only events received before the gateway's
+- [x] **Decision-time replay.** Use only events received before the gateway's
       pick and speculative requests still outstanding at that time. Compare
       V0, the documented V0 sizing, V1, V2 and V3 against the selected
       replica's actual reused tokens. Report coverage, mean absolute error,
       signed bias, p95 positive error, and the fraction overpredicted by
       more than one block. Break out bursts, churn and recovery windows.
-- [ ] **Routing decisions.** Replay the policy on the same pre-pick queue
+- [x] **Routing decisions.** Replay the policy on the same pre-pick queue
       snapshot and report where the versions choose different replicas.
       Score best replica and missed reusable tokens only with independent
       cache state for every eligible replica. A fixed-route SSE trace labels
       only the replica that actually served the request.
-- [ ] **U30 coverage.** Score readable completions under real chat-driven
+- [x] **U30 coverage.** Score readable completions under real chat-driven
       cache churn. Report chat coverage separately and retain chat requests
       in the event timeline.
-- [ ] **Perf.** Use `benchmarks/index_bench.py` to measure match, apply and
+- [x] **Perf.** Use `benchmarks/index_bench.py` to measure match, apply and
       memory first at two workers with 3,000 blocks each. Keep the 8- and
       32-worker cases and larger block counts as scaling checks.
 
@@ -367,6 +385,57 @@ Use the second CPU round to check that the signal repeats. Describe
 disagreements without all-replica truth as hypotheses for GPU-6. A signed
 average, a gain against the sizing control, or better match accuracy alone
 is insufficient to promote V3.
+
+**Result (December 22, 2026). Real vLLM cache, CPU timing.** V0's size was fixed
+first, on a separate run with 160 prefixes: exactly the real cache size was best.
+P2 cannot size V0, because its 80 prefixes are used so often that none is evicted.
+
+*The matcher.* At the moment vLLM looked a prompt up, the index was exact for 14,751
+of 14,800 requests (99.7%). The other 49 are all in X and one block too long, where
+the same text became other tokens. X alone reached 98.6% and 99.0%.
+
+*At the moment of routing.* Mean absolute error in tokens, round 1 / round 2:
+
+| Workload | V0 | V2 | V3 | V3 as the live gateway converts it | V3 picks another worker than V0 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| P2 | 60 / 60 | 0 / 6 | 0 / 0 | 30 / 28 | 0 / 0 |
+| B8, bursts | 116 / 109 | **2,452 / 2,456** | 111 / 105 | 113 / 107 | 0 / 0 |
+| U30, 30% chat | **179 / 198** | 16 / 24 | 6 / 10 | 34 / 37 | 1.8% / 2.0% |
+| X, mixed text | 536 / 563 | 1 / 7 | 1 / 1 | **512 / 538** | 0.6% / 0.7% |
+
+The fourth column divides V3's bytes by the average bytes per token, as the live
+gateway does. It has no tokenizer.
+
+*After a gateway restart, as the gateway itself logged it.* First 10 seconds:
+
+| | V0 | V3 | V3 picks another worker |
+| --- | ---: | ---: | ---: |
+| P2, two rounds | 325 / 307 | 28 / 26 | 22% / 24% |
+| P2, events older than 300 batches gone | 397 | **1,582** | 22% |
+
+**What it says**
+
+- **V2 alone is not usable.** In bursts it misses the prefix for four of five
+  requests, as simulated.
+- **V3 helps where V0 cannot know better:** when unreadable traffic evicts blocks
+  (V0 claims a prefix that is gone for 4 to 5% of requests), and after a gateway
+  restart. Both repeat in the second round and change where requests go.
+- **V3 changes nothing on P2 and B8.** V0 is within a block on P2.
+- **X is mostly not about the index.** With a tokenizer V0's error is 98 and 106
+  tokens. The rest comes from one average for texts of 1.4 (JSON) to 4.9 (Chinese)
+  bytes per token, and V3 has the same problem in the live gateway.
+- **An incomplete feed is worse than no feed, and stays so.** V0 had relearned the
+  prefixes after 10 seconds. V3 still missed them for half of the requests when the
+  run ended, because vLLM does not announce a block again. See
+  [known limits](kv-events.md#known-limits).
+- **The documented size for V0 is wrong for this text.** "Tokens × 4" has an error
+  of about 700 tokens on P2 and sends 10% of requests elsewhere.
+
+**Gate: go on, with V0 as the default.** V0's error is over one block on B8, U30 and
+X. V3 removes the large errors on U30 in both rounds and changes decisions, and it
+restores cache credit after a restart. Whether that makes anything faster is what
+GPU-6 has to show. For its churn workload, U30 has the largest repeatable
+disagreement.
 
 ## IX-3: Commit the predictions
 

@@ -1,0 +1,15 @@
+
+P2-gateway-restart-r1  feed at the end (complete, blocks): {'a': (True, 2993), 'b': (True, 2993)}
+   before the restart   n=  938 V0 mae   55.3 short>1blk  0.0% long>1blk 0.0%  V2 mae   38.1 short>1blk  0.4% long>1blk 0.0%  V3 mae   25.3 short>1blk  0.0% long>1blk 0.0%  other worker: V3 0.0% V2 0.2%
+   first 10 s after     n=  434 V0 mae  325.0 short>1blk  9.0% long>1blk 0.0%  V2 mae   27.9 short>1blk  0.0% long>1blk 0.0%  V3 mae   27.9 short>1blk  0.0% long>1blk 0.0%  other worker: V3 22.1% V2 22.1%
+   later                n=  601 V0 mae   60.3 short>1blk  0.0% long>1blk 0.0%  V2 mae   29.7 short>1blk  0.0% long>1blk 0.0%  V3 mae   29.7 short>1blk  0.0% long>1blk 0.0%  other worker: V3 1.5% V2 1.5%
+
+P2-gateway-restart-r2  feed at the end (complete, blocks): {'a': (True, 2990), 'b': (True, 2989)}
+   before the restart   n=  940 V0 mae   54.9 short>1blk  0.0% long>1blk 0.0%  V2 mae   36.8 short>1blk  0.3% long>1blk 0.0%  V3 mae   27.2 short>1blk  0.0% long>1blk 0.0%  other worker: V3 0.0% V2 0.2%
+   first 10 s after     n=  403 V0 mae  307.0 short>1blk  8.4% long>1blk 0.0%  V2 mae   33.5 short>1blk  0.2% long>1blk 0.0%  V3 mae   26.0 short>1blk  0.0% long>1blk 0.0%  other worker: V3 24.3% V2 24.6%
+   later                n=  630 V0 mae   59.5 short>1blk  0.0% long>1blk 0.0%  V2 mae   29.2 short>1blk  0.0% long>1blk 0.0%  V3 mae   29.2 short>1blk  0.0% long>1blk 0.0%  other worker: V3 3.0% V2 3.0%
+
+P2-gateway-restart-small-buffer  feed at the end (complete, blocks): {'a': (False, 1944), 'b': (False, 1886)}
+   before the restart   n=  993 V0 mae   53.9 short>1blk  0.0% long>1blk 0.0%  V2 mae   34.6 short>1blk  0.3% long>1blk 0.0%  V3 mae   25.4 short>1blk  0.0% long>1blk 0.0%  other worker: V3 0.0% V2 0.1%
+   first 10 s after     n=  395 V0 mae  396.6 short>1blk 11.4% long>1blk 0.0%  V2 mae 1765.3 short>1blk 57.2% long>1blk 0.0%  V3 mae 1582.0 short>1blk 51.1% long>1blk 0.0%  other worker: V3 22.3% V2 25.8%
+   later                n=  591 V0 mae   59.6 short>1blk  0.0% long>1blk 0.0%  V2 mae 1778.7 short>1blk 57.5% long>1blk 0.0%  V3 mae 1529.2 short>1blk 49.2% long>1blk 0.0%  other worker: V3 22.3% V2 26.7%
