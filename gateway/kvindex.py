@@ -27,6 +27,9 @@ BLOCK_BYTES = 256  # about 64 tokens of English, which is the vLLM block size in
 # are routed without a prefix; longer prompts match on their beginning only.
 MAX_BODY_BYTES = 1 << 20
 MAX_INDEXED_BYTES = 128 << 10
+# max_tokens is clamped to this, so one absurd value cannot overflow the
+# float arithmetic of the cost score (which would fail every later pick).
+MAX_OUTPUT_TOKENS = 1 << 20
 
 
 @dataclass(frozen=True)
@@ -35,23 +38,34 @@ class Prompt:
 
     size: int = 0  # bytes; 0 if the request has no prompt the index can read
     blocks: tuple[bytes, ...] = ()
+    # The request's max_tokens if it is an integer of at least 1, else None
+    # (unset, or a value the worker will reject or default).
+    max_tokens: int | None = None
 
 
-def read_prompt(path: str, body: bytes) -> Prompt:
-    """The prompt of a /v1/completions request. Anything else (chat messages,
-    token IDs, a malformed or very large body) is an empty Prompt, which
-    matches nothing. Never raises: judging the request is the worker's job."""
+def read_prompt(path: str, body: bytes, index: bool = True) -> Prompt:
+    """The prompt of a /v1/completions request, and its max_tokens. Anything
+    else (chat messages, token IDs, a malformed or very large body) is an
+    empty Prompt, which matches nothing. Never raises: judging the request is
+    the worker's job. With index=False the prompt is measured but not cut
+    into block keys, for a gateway that has no prefix index."""
     if path != "/v1/completions" or len(body) > MAX_BODY_BYTES:
         return Prompt()
     try:
-        text = json.loads(body)["prompt"].encode("utf-8", "surrogatepass")
+        request = json.loads(body)
+        text = request["prompt"].encode("utf-8", "surrogatepass")
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return Prompt()
+    max_tokens = request.get("max_tokens")
+    if type(max_tokens) is not int or max_tokens < 1:  # bool is an int subclass; True is not 1 token
+        max_tokens = None
+    elif max_tokens > MAX_OUTPUT_TOKENS:
+        max_tokens = MAX_OUTPUT_TOKENS
     blocks, key = [], b""
-    for end in range(BLOCK_BYTES, min(len(text), MAX_INDEXED_BYTES) + 1, BLOCK_BYTES):
+    for end in range(BLOCK_BYTES, min(len(text), MAX_INDEXED_BYTES) + 1 if index else 0, BLOCK_BYTES):
         key = hashlib.blake2b(key + text[end - BLOCK_BYTES : end], digest_size=16).digest()
         blocks.append(key)
-    return Prompt(len(text), tuple(blocks))
+    return Prompt(len(text), tuple(blocks), max_tokens)
 
 
 @dataclass

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import logging
 import sys
 
 import pytest
 
+import gateway.__main__ as gateway_main
 from gateway.__main__ import main, parse_worker
 
 
@@ -67,3 +69,53 @@ def test_bad_prefix_settings_exit_before_listening(monkeypatch, capsys, args, pr
         main()
     assert exc.value.code == 2
     assert problem in capsys.readouterr().err
+
+
+ROUTED = ["--worker", "a=http://127.0.0.1:1", "--worker", "b=http://127.0.0.1:2"]
+
+
+@pytest.mark.parametrize(
+    ("args", "problem"),
+    [
+        (["--cost-queue-weight", "-1"], "queue weight must be zero or positive"),
+        (["--cost-queue-weight", "nan"], "must be a finite number"),
+        (["--cost-prefill-ms-per-token", "0"], "prefill ms per token must be a positive number"),
+        (["--cost-decode-ms-per-token", "inf"], "must be a finite number"),
+        (["--cost-bytes-per-token", "four"], "invalid number"),
+        (["--cost-bytes-per-token", "-4"], "bytes per token must be at least 1"),
+        (["--cost-bytes-per-token", "1e-310"], "bytes per token must be at least 1"),
+        (["--cost-default-output-tokens", "0"], "default output tokens must be from 1 to"),
+        (["--cost-default-output-tokens", "9" * 400], "default output tokens must be from 1 to"),
+        (["--policy", "cost-aware"], "needs --prefix-index-bytes"),
+    ],
+)
+def test_bad_cost_settings_exit_before_listening(monkeypatch, capsys, args, problem) -> None:
+    monkeypatch.setattr(sys, "argv", ["gateway", *ROUTED, *args])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2
+    assert problem in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("policy", "logged"),
+    [
+        ("least-request", {"work_estimate"}),
+        ("round-robin", {"work_estimate"}),
+        ("prefix-aware", {"affinity", "work_estimate"}),
+        ("prefix-hash", {"affinity", "work_estimate"}),
+        ("cost-aware", {"cost"}),
+    ],
+)
+def test_startup_log_shows_only_the_settings_the_policy_uses(monkeypatch, caplog, policy, logged) -> None:
+    monkeypatch.setattr(gateway_main, "configure_logging", lambda component: None)
+    monkeypatch.setattr(gateway_main.uvicorn, "run", lambda *a, **kw: None)
+    args = [*ROUTED, "--policy", policy, "--prefix-index-bytes", "768000", "--cost-bytes-per-token", "7.25"]
+    monkeypatch.setattr(sys, "argv", ["gateway", *args])
+    with caplog.at_level(logging.INFO, logger="gateway"):
+        main()
+    [listening] = [r for r in caplog.records if r.getMessage() == "listening"]
+    fields = listening.fields  # type: ignore[attr-defined]
+    assert {"affinity", "cost", "work_estimate"} & set(fields) == logged
+    estimate = fields["cost"] if policy == "cost-aware" else fields["work_estimate"]
+    assert estimate["bytes_per_token"] == 7.25

@@ -10,7 +10,7 @@ A gateway started with `--policy prefix-aware --prefix-index-bytes N` sends a `/
 - `new-prefix` goes to the least busy worker (`"route_reason": "no_match"`).
 - `spills-over` sends a hot prefix to the other worker once the load gap is reached (`"route_reason": "load"`).
 - `forgets-restarted-worker` stops following a prefix to a worker that went away and came back.
-- `predicted-vs-counted` shows the same cached share in `/debug/workers` and in the mock worker's counters for prompts whose byte lengths are divisible by four.
+- `predicted-vs-counted` shows the same cached share in `/debug/workers` and in the mock worker's counters for the 10,000-byte shared prefix plus distinct four-byte suffix used in the recipe below (multiples of four alone are insufficient: the mock excludes a final prompt token from cache hits).
 - `hash-affinity` sends requests sharing an eligible prefix to the same healthy worker even as its in-flight count grows.
 
 ## How to get to it (user POV)

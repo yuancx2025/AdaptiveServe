@@ -1,6 +1,6 @@
 # Routing across workers
 
-A gateway started with several `--worker` flags spreads requests over them. A proxied response's `X-Worker-ID` names the worker that served it. With `--policy least-request`, a new request goes to the worker with the fewest requests in flight, and idle workers take turns. `GET /debug/workers` shows the policy and, per worker, its health, requests in flight and finished requests by outcome. The gateway releases a reservation before the final body message on normal completion and during cleanup on interrupted requests. The request log includes the configured `policy`, including when no worker is available.
+A gateway started with several `--worker` flags spreads requests over them. A proxied response's `X-Worker-ID` names the worker that served it. With `--policy least-request`, a new request goes to the worker with the fewest requests in flight, and idle workers take turns. `GET /debug/workers` shows the policy and, per worker, its health, requests in flight, the estimated work they reserved, and finished requests by outcome. The gateway releases a reservation before the final body message on normal completion and during cleanup on interrupted requests. The request log includes the configured `policy`, including when no worker is available.
 
 ## Sub-features
 
@@ -9,7 +9,8 @@ A gateway started with several `--worker` flags spreads requests over them. A pr
 - `idle-turns` alternates workers for requests sent one at a time.
 - `burst-balance` splits requests that are open at the same time evenly.
 - `faster-gets-more` sends more requests to the faster worker under sustained concurrent load.
-- `debug-workers` reports the policy and per-worker `health`, `in_flight`, `transitions` and `outcomes`, with `in_flight` back to 0 after every drive.
+- `debug-workers` reports the policy, the work-estimate settings (`work_estimate`), and per-worker `health`, `in_flight`, `reserved_prefill_tokens`, `reserved_decode_tokens`, `transitions` and `outcomes`, with `in_flight` and both reserved counts back to 0 after every drive.
+- `work-estimate` logs `est_prefill_tokens` (prompt bytes divided by the bytes-per-token setting, rounded up) and `est_decode_tokens` (`max_tokens`, or 256) on every routed request.
 
 ## How to get to it (user POV)
 
@@ -23,9 +24,10 @@ Preconditions:
 - Both workers up: `curl -sS "$GW_FLEET/debug/workers"` shows `"health": "up"` twice.
 
 - **Idle workers take turns.** Run `for i in 1 2 3 4; do curl -sS -D - -o /dev/null "$GW_FLEET/v1/completions" -H 'Content-Type: application/json' -H "X-Request-ID: verify-routing-$i" -d '{"prompt":"x","max_tokens":2}' | grep -i '^x-worker-id'; done`. The four headers alternate between `mock-a` and `mock-b`. `"$RUN_DIR/gateway-fleet.log"` has four `request finished` lines with `"outcome": "ok"` and the same `worker` values and `"policy": "least-request"`.
-- **Burst balance.** Start ten streams held in prefill: `for i in $(seq 1 10); do curl -sSN "$GW_FLEET/v1/completions" -H 'Content-Type: application/json' -H "X-Request-ID: verify-routing-burst-$i" -H 'X-Mock-TTFT-Ms: 800' -d '{"prompt":"x","max_tokens":2,"stream":true}' >/dev/null & done; sleep 0.3; curl -sS "$GW_FLEET/debug/workers"; wait`. While they are open, `in_flight` is `5` for each worker. After `wait`, run `curl -sS "$GW_FLEET/debug/workers"` again: `in_flight` is `0` for both.
+- **Burst balance.** Start ten streams held in prefill: `for i in $(seq 1 10); do curl -sSN "$GW_FLEET/v1/completions" -H 'Content-Type: application/json' -H "X-Request-ID: verify-routing-burst-$i" -H 'X-Mock-TTFT-Ms: 800' -d '{"prompt":"x","max_tokens":2,"stream":true}' >/dev/null & done; sleep 0.3; curl -sS "$GW_FLEET/debug/workers"; wait`. While they are open, `in_flight` is `5` and `reserved_decode_tokens` is `10` for each worker. After `wait`, run `curl -sS "$GW_FLEET/debug/workers"` again: `in_flight`, `reserved_prefill_tokens` and `reserved_decode_tokens` are `0` for both.
 - **Faster worker gets more.** Run `seq 1 40 | xargs -P 8 -I{} curl -sS -D - -o /dev/null "$GW_FLEET/v1/completions" -H 'Content-Type: application/json' -H 'X-Request-ID: verify-routing-load-{}' -d '{"prompt":"x","max_tokens":20}' | grep -i '^x-worker-id' | sort | uniq -c`. All 40 succeed, and `mock-a` (the faster one) has clearly more than `mock-b`.
-- **Debug snapshot.** After the drives, `curl -sS "$GW_FLEET/debug/workers"` shows `"policy": "least-request"`, `in_flight` `0` for each worker, and `outcomes.ok` totals that match the requests sent above.
+- **Work estimate.** Send `-d '{"prompt":"hello there","max_tokens":5}'` with `X-Request-ID: verify-routing-work-1`. Its log line has `"est_prefill_tokens": 3` (11 bytes at 4 per token) and `"est_decode_tokens": 5`.
+- **Debug snapshot.** After the drives, `curl -sS "$GW_FLEET/debug/workers"` shows `"policy": "least-request"`, a `work_estimate` object, `in_flight` and both reserved counts `0` for each worker, and `outcomes.ok` totals that match the requests sent above.
 - **Proof.** Save the header lists, the counts, each `/debug/workers` output and the matching log lines under `"$RUN_DIR/routing/"`.
 
 ## Gotchas

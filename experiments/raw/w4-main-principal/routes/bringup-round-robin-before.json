@@ -1,0 +1,43 @@
+{
+  "policy": "round-robin",
+  "work_estimate": {
+    "bytes_per_token": 4.0,
+    "default_output_tokens": 256
+  },
+  "workers": [
+    {
+      "id": "replica-a",
+      "url": "http://127.0.0.1:26701",
+      "health": "up",
+      "in_flight": 0,
+      "reserved_prefill_tokens": 0,
+      "reserved_decode_tokens": 0,
+      "consecutive_failures": 0,
+      "transitions": 1,
+      "last_probe_at": 1797779816.2445385,
+      "last_transition_at": 1797779812.2386844,
+      "outcomes": {},
+      "engine_cache": {
+        "query_tokens": 1.0,
+        "hit_tokens": 0.0
+      }
+    },
+    {
+      "id": "replica-b",
+      "url": "http://127.0.0.1:26702",
+      "health": "up",
+      "in_flight": 0,
+      "reserved_prefill_tokens": 0,
+      "reserved_decode_tokens": 0,
+      "consecutive_failures": 0,
+      "transitions": 1,
+      "last_probe_at": 1797779816.2449841,
+      "last_transition_at": 1797779812.2390053,
+      "outcomes": {},
+      "engine_cache": {
+        "query_tokens": 1.0,
+        "hit_tokens": 0.0
+      }
+    }
+  ]
+}

@@ -18,6 +18,7 @@ from enum import StrEnum
 from time import time
 from typing import Any
 
+from gateway.cost import NO_WORK, Work
 from gateway.proxy import Outcome, Worker
 
 
@@ -34,6 +35,9 @@ class WorkerState:
     # Requests the gateway sent to this worker and has not finished. Not the
     # number the GPU is running: vLLM may be queueing some of them.
     in_flight: int = 0
+    # The estimated work of those requests (gateway.cost.Work), summed.
+    reserved_prefill_tokens: int = 0
+    reserved_decode_tokens: int = 0
     consecutive_failures: int = 0
     last_probe_at: float | None = None  # Unix seconds, like the route samples
     last_transition_at: float | None = None
@@ -61,14 +65,17 @@ class Registry:
         self.log = log or logging.getLogger("gateway.registry")
         self._by_id = {s.worker.id: s for s in self.states}
 
-    def reserve(self, ws: WorkerState) -> None:
+    def reserve(self, ws: WorkerState, work: Work = NO_WORK) -> None:
         ws.in_flight += 1
+        ws.reserved_prefill_tokens += work.prefill_tokens
+        ws.reserved_decode_tokens += work.decode_tokens
 
-    def release(self, worker_id: str) -> None:
-        """Ends one reservation. Never raises: an exception here would cut off
-        a response that the worker completed, or replace the request's own
-        error. A release that matches no reservation is a bug, so it is
-        logged and the count stays at zero."""
+    def release(self, worker_id: str, work: Work = NO_WORK) -> None:
+        """Ends one reservation of `work`, which must be what reserve() was
+        given. Never raises: an exception here would cut off a response that
+        the worker completed, or replace the request's own error. A release
+        that matches no reservation is a bug, so it is logged and every count
+        stays at zero, each on its own."""
         ws = self._by_id.get(worker_id)
         if ws is None:
             self.log.error("release for an unknown worker", extra={"fields": {"worker": worker_id}})
@@ -77,6 +84,30 @@ class Registry:
             self.log.error("release without a reservation", extra={"fields": {"worker": worker_id}})
             return
         ws.in_flight -= 1
+        prefill = ws.reserved_prefill_tokens - work.prefill_tokens
+        decode = ws.reserved_decode_tokens - work.decode_tokens
+        if prefill < 0 or decode < 0:
+            self.log.error(
+                "release of more work than reserved",
+                extra={"fields": {"worker": worker_id, "prefill_tokens": prefill, "decode_tokens": decode}},
+            )
+        ws.reserved_prefill_tokens = max(prefill, 0)
+        ws.reserved_decode_tokens = max(decode, 0)
+        if ws.in_flight == 0 and (ws.reserved_prefill_tokens or ws.reserved_decode_tokens):
+            # Nothing is reserved, so no work can be: some release freed less
+            # than its reservation. Log it and start clean rather than skew
+            # every later routing decision.
+            self.log.error(
+                "work left reserved with nothing in flight",
+                extra={
+                    "fields": {
+                        "worker": worker_id,
+                        "prefill_tokens": ws.reserved_prefill_tokens,
+                        "decode_tokens": ws.reserved_decode_tokens,
+                    }
+                },
+            )
+            ws.reserved_prefill_tokens = ws.reserved_decode_tokens = 0
 
     def record_outcome(self, worker_id: str, outcome: Outcome | None) -> None:
         """Counts one finished request. Never raises: it runs in the proxy's
@@ -123,6 +154,8 @@ class Registry:
                 "url": str(s.worker.url),
                 "health": str(s.health),
                 "in_flight": s.in_flight,
+                "reserved_prefill_tokens": s.reserved_prefill_tokens,
+                "reserved_decode_tokens": s.reserved_decode_tokens,
                 "consecutive_failures": s.consecutive_failures,
                 "transitions": s.transitions,
                 "last_probe_at": s.last_probe_at,

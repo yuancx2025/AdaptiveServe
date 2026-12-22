@@ -502,7 +502,7 @@ reset_caches() {
 # four must reach the same worker, and that worker's vLLM must count cache
 # hits. Proves that caching is on and that the gateway follows it.
 prefix_check() {
-  local name=bringup-prefix-aware prompt i worker first=""
+  local name=${1:-bringup-prefix-aware} prompt i worker first=""
   prompt=$(printf 'The same long beginning, sent again and again. %.0s' {1..200})
   route_snapshot "$name-before"
   for i in 1 2 3 4; do
@@ -529,3 +529,31 @@ matched, sent = (after["prefix"][k] - before["prefix"][k] for k in ("matched_byt
 print(f"prefix check: {sys.argv[3]}, predicted {matched / sent:.1%} cached, vLLM counted {hits / queries:.1%}")
 PYTHON
 }
+
+# workload_shape NAME: "PREFIXES ZIPF SEED_OFFSET"
+workload_shape() {
+  case $1 in
+    P1) echo "20 0 100" ;;
+    P2) echo "80 0 200" ;;
+    P3) echo "80 1.1 300" ;;
+    *) echo "unknown workload $1" >&2; return 1 ;;
+  esac
+}
+
+# policy_order ROUND: POLICIES, rotated so that each goes first in turn.
+policy_order() {
+  local list i
+  read -r -a list <<<"$POLICIES"
+  for (( i = 0; i < ${#list[@]}; i++ )); do
+    echo "${list[(i + $1 - 1) % ${#list[@]}]}"
+  done
+}
+
+# prefix_gateway NAME POLICY INDEX_BYTES
+prefix_gateway() {
+  local name=$1 policy=$2 index_bytes=$3
+  shift 3
+  start_gateway "$name" --worker replica-a="$A" --worker replica-b="$B" --policy "$policy" \
+    --prefix-index-bytes "$index_bytes" --affinity-load-gap "$LOAD_GAP" "$@"
+}
+

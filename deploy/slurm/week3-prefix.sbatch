@@ -42,31 +42,6 @@ PREFIX_LEN=3072 SUFFIX_LEN=192 OUTPUT_LEN=64
 VLLM_ARGS="$VLLM_ARGS --enable-prefix-caching"
 export VLLM_SERVER_DEV_MODE=1  # for /reset_prefix_cache; replicas listen on loopback only
 
-# workload_shape NAME: "PREFIXES ZIPF SEED_OFFSET"
-workload_shape() {
-  case $1 in
-    P1) echo "20 0 100" ;;
-    P2) echo "80 0 200" ;;
-    P3) echo "80 1.1 300" ;;
-    *) echo "unknown workload $1" >&2; return 1 ;;
-  esac
-}
-
-# policy_order ROUND: POLICIES, rotated so that each goes first in turn.
-policy_order() {
-  local list i
-  read -r -a list <<<"$POLICIES"
-  for (( i = 0; i < ${#list[@]}; i++ )); do
-    echo "${list[(i + $1 - 1) % ${#list[@]}]}"
-  done
-}
-
-# prefix_gateway NAME POLICY INDEX_BYTES
-prefix_gateway() {
-  start_gateway "$1" --worker replica-a="$A" --worker replica-b="$B" --policy "$2" \
-    --prefix-index-bytes "$3" --affinity-load-gap "$LOAD_GAP"
-}
-
 # Before any GPU work: the workloads exist, and this tokenizer can write them.
 for W in $WORKLOADS; do workload_shape "$W" >/dev/null; done
 python "$REPO_DIR/benchmarks/prefix_workload.py" --tokenizer "$MODEL" --revision "$MODEL_REVISION" --prefixes 2 \

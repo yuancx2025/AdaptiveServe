@@ -1,0 +1,18 @@
+{
+  "cells": 24,
+  "requests": 9600,
+  "failures": 0,
+  "paired_input_and_output_length_sequences_equal": true,
+  "relative_start_time_delta_ms_max": 2.299424,
+  "relative_start_time_delta_ms_median": 0.373071,
+  "ledger_zero_both_snapshots": true,
+  "health_transitions_zero": true,
+  "p4_requested_input_range": [
+    514,
+    3569
+  ],
+  "p4_requested_output_range": [
+    64,
+    448
+  ]
+}

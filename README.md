@@ -55,6 +55,26 @@ speedup is required. [Plan](docs/plans/week3-prefix-routing.md).
 - [x] Uncached prefill cost measured on one GPU
 - [x] Policy comparison on two GPUs. All 54 replica comparisons were within 0.63 percentage points of vLLM’s counts ([Report 03](docs/reports/03-prefix-routing.md#gpu-3-matrix))
 
+## Week 4 milestone (Dec 21 – Dec 27, 2026)
+
+Gate: **a `cost-aware` policy whose reserved-work ledger returns to zero on
+every request outcome, compared with round robin, least-request and
+prefix-aware on two GPUs under open-loop arrivals (P2 and P3, identical
+prompts and arrival times, predictions committed first), with at least one
+control run on P1 or P4.** No speedup is required. Week 3's cache-estimate
+(within 5 points of vLLM) and CPU (under 70% of a core) checks must still
+pass. [Plan](docs/plans/week4-cost-routing.md).
+
+- [x] PRE-1: vLLM 0.34.0 benchmark client checked on the cluster (seeded arrivals, goodput, per-row output length)
+- [x] Work estimate and reserved-work ledger, back to zero on every outcome
+- [x] `cost-aware` policy, `--cost-*` flags ([0007](docs/decisions/0007-cost-aware-routing.md))
+- [x] Simulator with open-loop arrivals and mixed lengths; α chosen on P2/P3 and frozen; predictions committed
+- [x] Week 4 Slurm job: open-loop rates, P4, goodput and offered/achieved rate in `summarize.py`
+- [x] GPU pilot: rates, SLOs and α frozen
+- [x] Four-policy matrix on P2/P3 plus both P1/P4 controls ([Report 04](docs/reports/04-cost-routing.md))
+
+[GPU-4 pilot evidence](experiments/raw/week4-pilot/) · [Frozen GPU-5 design and SIMULATED predictions](docs/reports/04-preregistered-predictions.md). **Gate passed:** 52/52 cells, 83,200/83,200 completed requests with zero failures; peak gateway CPU 30% of one core and maximum per-replica cache-estimate gap 0.67 percentage points. [Validation](docs/reports/week4/validation.json). Cost-aware improves mean per-round p95 TTFT over prefix-aware by 5.3% (P2) and 4.9% (P3) at 13 req/s; the moderate-rate P2 comparison is effectively neutral and P4 is negative. See the full report for limitations and reproduction.
+
 ## Architecture boundary
 
 ```
@@ -111,17 +131,20 @@ curl -N localhost:8080/v1/completions -H 'Content-Type: application/json' \
 uv run python -m mockworker --listen 127.0.0.1:8000
 uv run python -m mockworker --listen 127.0.0.1:8001 --itl 50ms
 uv run python -m gateway --worker a=http://127.0.0.1:8000 --worker b=http://127.0.0.1:8001 --policy least-request
-curl -s localhost:8080/debug/workers   # per worker: health, requests in flight, finished requests by outcome
+curl -s localhost:8080/debug/workers   # per worker: health, requests in flight and their reserved work, outcomes
 curl -s -o /dev/null -w '%{http_code}\n' localhost:8080/readyz   # 200 while any worker is up, else 503
 ```
 
 To follow each worker's prefix cache, add `--policy prefix-aware
 --prefix-index-bytes N`, where N is about four times a replica's KV cache size
 in tokens. Start the mocks with `--cache-blocks 3000 --prefill-per-block 5ms` to
-see the effect without a GPU.
+see the effect without a GPU. `--policy cost-aware` uses the same index but
+weighs what the cache saves against each worker's reserved work
+([0007](docs/decisions/0007-cost-aware-routing.md)); set `--cost-bytes-per-token`
+to the workload's measured value.
 
 `--upstream` (one worker, no health checks) and `--worker` (repeatable, with
-`--policy round-robin|least-request|prefix-aware|prefix-hash`, `--affinity-*` and
+`--policy round-robin|least-request|prefix-aware|prefix-hash|cost-aware`, `--affinity-*`, `--cost-*` and
 `--health-*` flags) can't be mixed.
 `/readyz` and `/debug/workers` exist only with `--worker`.
 
@@ -146,6 +169,7 @@ process on one event loop, so that is where its limit shows first.
 | `gateway/` | `python -m gateway`; `proxy.py`: streaming ASGI copy loop, timeouts, hooks |
 | `gateway/registry.py`, `router.py`, `health.py` | Week 2: worker health and in-flight state, RR / least-request, health probes |
 | `gateway/kvindex.py` | Week 3: which prompt prefixes each worker probably has cached |
+| `gateway/cost.py` | Week 4: each request's estimated work, and the cost-aware score |
 | `gateway/admission`, `metrics` | Weeks 5–6 |
 | `mockworker/` | `python -m mockworker`: CPU fake vLLM (TTFT/ITL knobs, crash injection) |
 | `tests/unit`, `tests/e2e` | per-module tests; gateway + mockworker over real sockets |

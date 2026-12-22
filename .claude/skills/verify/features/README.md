@@ -4,9 +4,9 @@ This directory is the maintained source for verifying the gateway's user-facing 
 
 ## Baseline preconditions
 
-- A stack launched by `verify.sh launch` in this run, with `state.env` sourced (`$GW`, `$GW_DEAD`, `$GW_FLEET`, `$GW_PREFIX`, `$MOCK`, `$MOCK_B`, `$RUN_DIR`).
+- A stack launched by `verify.sh launch` in this run, with `state.env` sourced (`$GW`, `$GW_DEAD`, `$GW_FLEET`, `$GW_PREFIX`, `$GW_COST`, `$MOCK`, `$MOCK_B`, `$RUN_DIR`).
 - `verify.sh doctor "$RUN_DIR"` printed no `FAIL`.
-- Default launch settings: idle timeout 1s, request cap 4s, mock A TTFT 50ms and ITL 10ms, mock B TTFT 100ms and ITL 30ms; `$GW_FLEET` uses least-request and probes every 200ms with a threshold of 2; `$GW_PREFIX` is the same with prefix-aware routing and a load gap of 3; both mocks cache 200 prompt blocks of 256 bytes and add 5ms of TTFT per uncached block. Recipes that depend on these values say so.
+- Default launch settings: idle timeout 1s, request cap 4s, mock A TTFT 50ms and ITL 10ms, mock B TTFT 100ms and ITL 30ms; `$GW_FLEET` uses least-request and probes every 200ms with a threshold of 2; `$GW_PREFIX` is the same with prefix-aware routing and a load gap of 3; `$GW_COST` is the same with cost-aware routing and the default cost model; both mocks cache 200 prompt blocks of 256 bytes and add 5ms of TTFT per uncached block. Recipes that depend on these values say so.
 
 ## Driving conventions
 
@@ -34,6 +34,7 @@ Each feature file has an H1 and one paragraph on the user-visible behavior, then
 - [Timeouts](./timeouts.md): a silent worker is cut off by the idle timer, a slow-but-alive one is not, and the request cap bounds total time.
 - [Upstream failures and bad requests](./upstream-failures.md): a worker crash truncates the stream, a down worker is 502, an oversized body is 413.
 - [Request IDs](./request-ids.md): `X-Request-ID` is kept or replaced, echoed, forwarded and logged, along with `X-Worker-ID`.
-- [Routing across workers](./routing.md): `X-Worker-ID` names the routed worker, least-request balances load, and `/debug/workers` shows in-flight requests returning to 0.
+- [Routing across workers](./routing.md): `X-Worker-ID` names the routed worker, least-request balances load, and `/debug/workers` shows in-flight requests and their reserved work returning to 0.
 - [Prefix routing](./prefix-routing.md): prefix-aware can send a hot prefix to a less busy worker, while prefix-hash pins eligible prefixes to one healthy worker.
+- [Cost-aware routing](./cost-routing.md): requests go to the worker with the least estimated work, weighing a cached prefix against queued work, and reserved work returns to 0.
 - [Worker health and readiness](./health.md): a worker that fails its health checks gets no new requests until it recovers; `/readyz` is 503 when no worker is up.

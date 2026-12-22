@@ -1,24 +1,41 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections import Counter
 
 import httpx
 import pytest
 
-from gateway.kvindex import BLOCK_BYTES, PrefixIndex, read_prompt
+from gateway.cost import CostModel, Work
+from gateway.kvindex import BLOCK_BYTES, PrefixIndex, Prompt, read_prompt
 from gateway.proxy import Outcome, RequestState, Selection, Worker
-from gateway.registry import Registry
-from gateway.router import NEEDS_INDEX, POLICIES, Affinity, Router
+from gateway.registry import Registry, WorkerState
+from gateway.router import NEEDS_INDEX, POLICIES, Affinity, Candidate, Router, cost_aware
 
 SCOPE: dict = {"path": "/v1/completions"}
 
 
-def fleet(policy: str, *ids: str, up: tuple[str, ...] | None = None, affinity: Affinity | None = None) -> Router:
+@pytest.fixture(autouse=True)
+def no_registry_errors(caplog):
+    """The registry logs an error for a release that matches no reservation
+    or frees the wrong work. In these tests that is always a bug."""
+    with caplog.at_level(logging.ERROR, logger="gateway.registry"):
+        yield
+    assert [r.getMessage() for r in caplog.records if r.name == "gateway.registry"] == []
+
+
+def fleet(
+    policy: str,
+    *ids: str,
+    up: tuple[str, ...] | None = None,
+    affinity: Affinity | None = None,
+    cost: CostModel | None = None,
+) -> Router:
     reg = Registry([Worker(i, httpx.URL(f"http://127.0.0.1:{8000 + n}")) for n, i in enumerate(ids)])
     for i in ids if up is None else up:
         reg.record_probe(i, True, "test")
-    return Router(reg, policy, PrefixIndex(ids, 1000 * BLOCK_BYTES), affinity)
+    return Router(reg, policy, PrefixIndex(ids, 1000 * BLOCK_BYTES), affinity, cost)
 
 
 def body(blocks: str) -> bytes:
@@ -37,12 +54,25 @@ def pick_id(router: Router) -> str | None:
     return selection.worker.id if selection else None
 
 
-def finish(router: Router, worker_id: str) -> None:
-    """What the proxy does when a request on this worker ends."""
-    w = next(s.worker for s in router.registry.states if s.worker.id == worker_id)
-    rs = RequestState(id="r", method="POST", path="/v1/completions", start=0, worker=w, outcome=Outcome.OK)
+def finish(router: Router, selection: Selection) -> None:
+    """What the proxy does when a request ends: release, then record."""
+    rs = RequestState(
+        id="r",
+        method="POST",
+        path="/v1/completions",
+        start=0,
+        worker=selection.worker,
+        outcome=Outcome.OK,
+        selection=selection,
+    )
     router.release(rs)
     router.record(rs)
+
+
+def ledger(router: Router) -> dict[str, tuple[int, int, int]]:
+    return {
+        s.worker.id: (s.in_flight, s.reserved_prefill_tokens, s.reserved_decode_tokens) for s in router.registry.states
+    }
 
 
 def in_flight(router: Router) -> dict[str, int]:
@@ -88,8 +118,9 @@ def test_least_request_ties_rotate() -> None:
     r = fleet("least-request", "a", "b")
     seen = []
     for _ in range(4):
-        seen.append(pick_id(r))
-        finish(r, seen[-1])
+        selection = pick(r, "")
+        seen.append(selection.worker.id)
+        finish(r, selection)
     assert seen == ["a", "b", "a", "b"]
     assert in_flight(r) == {"a": 0, "b": 0}
 
@@ -122,13 +153,12 @@ def test_policy_that_raises_reserves_nothing() -> None:
     r._policy = broken
     with pytest.raises(RuntimeError):
         r.pick(SCOPE, b"")
-    assert in_flight(r) == {"a": 0}
+    assert ledger(r) == {"a": (0, 0, 0)}
 
 
 def test_finished_request_frees_its_slot_and_counts_its_outcome() -> None:
     r = fleet("round-robin", "a")
-    pick_id(r)
-    finish(r, "a")
+    finish(r, pick(r, ""))
     assert in_flight(r) == {"a": 0}
     assert r.registry.states[0].outcomes == {"ok": 1}
 
@@ -186,8 +216,9 @@ def test_prompts_without_a_prefix_balance_like_least_request() -> None:
 
 def test_a_restarted_worker_loses_its_affinity() -> None:
     r = fleet("prefix-aware", "a", "b")
-    assert pick(r, "pppp1").worker.id == "a"
-    finish(r, "a")
+    first = pick(r, "pppp1")
+    assert first.worker.id == "a"
+    finish(r, first)
     for ok in (False, False, True):  # down after two failures, then back
         r.registry.record_probe("a", ok, "test")
     after = pick(r, "pppp2")
@@ -219,3 +250,157 @@ def test_snapshot_counts_reasons_per_worker() -> None:
 def test_affinity_rejects_bad_settings(kw: dict) -> None:
     with pytest.raises(ValueError, match="at least 1"):
         Affinity(**kw)
+
+
+# --- Work ledger (every policy)
+
+
+def completion(prompt: str, max_tokens: int | None = None) -> bytes:
+    request: dict = {"prompt": prompt}
+    if max_tokens is not None:
+        request["max_tokens"] = max_tokens
+    return json.dumps(request).encode()
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_every_policy_reserves_work_and_releases_exactly_it(policy: str) -> None:
+    r = fleet(policy, "a", "b")
+    bodies = [completion("p" * 4 * BLOCK_BYTES + str(n), max_tokens=10 * (n + 1)) for n in range(6)]
+    bodies += [b'{"messages": []}', b"not json"]  # unreadable: prefill 0, the default output
+    selections = [r.pick(SCOPE, b) for b in bodies]
+    assert all(s is not None and s.work is not None for s in selections)
+    for wid, (n, prefill, decode) in ledger(r).items():
+        mine = [s.work for s in selections if s and s.work and s.worker.id == wid]
+        assert (n, prefill, decode) == (
+            len(mine),
+            sum(w.prefill_tokens for w in mine),
+            sum(w.decode_tokens for w in mine),
+        )
+    assert sum(s.work.decode_tokens for s in selections if s and s.work) == 210 + 2 * 256
+    for s in reversed(selections):
+        assert s is not None
+        finish(r, s)
+    assert ledger(r) == {"a": (0, 0, 0), "b": (0, 0, 0)}
+
+
+def test_work_counts_only_what_the_chosen_worker_must_prefill() -> None:
+    r = fleet("prefix-aware", "a", "b", cost=CostModel(bytes_per_token=1.0))
+    first = pick(r, "pppp1")
+    again = pick(r, "pppp2")  # 4 blocks cached on a, then "2" and "end"
+    assert first.work == Work(5 * BLOCK_BYTES + 3, 256)
+    assert (again.worker.id, again.work) == ("a", Work(BLOCK_BYTES + 3, 256))
+
+
+def test_without_an_index_the_ledger_still_counts_the_whole_prompt() -> None:
+    reg = Registry([Worker("a", httpx.URL("http://127.0.0.1:8000"))])
+    reg.record_probe("a", True, "test")
+    r = Router(reg, "least-request")
+    s = r.pick(SCOPE, completion("x" * 1000, max_tokens=32))
+    assert s is not None and s.work == Work(250, 32)
+    assert s.prompt_bytes is None, "no index, so nothing about prefixes is reported"
+
+
+# --- Cost-aware routing (pure policy)
+
+# One byte per token; 1 ms per prefill token, 1 per decode token, so scores
+# are easy to count. Each scenario below says what the score is.
+UNIT = CostModel(prefill_ms_per_token=1.0, decode_ms_per_token=1.0, queue_weight=1.0, bytes_per_token=1.0)
+
+
+def cand(name: str, matched: int = 0, prefill: int = 0, decode: int = 0, in_flight: int = 0) -> Candidate:
+    ws = WorkerState(Worker(name, httpx.URL(f"http://{name}")))
+    ws.reserved_prefill_tokens, ws.reserved_decode_tokens, ws.in_flight = prefill, decode, in_flight
+    return Candidate(ws, matched)
+
+
+def choose(candidates: list[Candidate], size: int = 1000, model: CostModel = UNIT) -> tuple[str, str | None]:
+    chosen, reason = cost_aware(candidates, Prompt(size, (), 16), model)
+    return chosen.state.worker.id, reason
+
+
+def test_cost_aware_with_equal_load_follows_the_cache() -> None:
+    assert choose([cand("a", matched=100), cand("b", matched=600)]) == ("b", "affinity")
+
+
+def test_cost_aware_leaves_a_cache_once_its_queue_outweighs_it() -> None:
+    # b saves 600 of 1000 prefill tokens: a scores 1000, b 400 + its queue.
+    assert choose([cand("a"), cand("b", matched=600, decode=599)]) == ("b", "affinity")
+    assert choose([cand("a"), cand("b", matched=600, decode=601)]) == ("a", "load")
+
+
+def test_cost_aware_weighs_work_not_request_count() -> None:
+    """Least-request would pick b (1 request); a's 3 short ones are less work."""
+    a = cand("a", prefill=30, decode=3 * 16, in_flight=3)
+    b = cand("b", prefill=10, decode=2000, in_flight=1)
+    assert choose([a, b]) == ("a", "no_match")
+
+
+def test_cost_aware_ties_go_to_the_next_worker_in_turn() -> None:
+    assert choose([cand("b"), cand("a")]) == ("b", "no_match")
+    assert choose([cand("a", matched=300), cand("b", matched=300)]) == ("a", "affinity")
+
+
+def test_cost_aware_with_zero_queue_weight_always_follows_the_longest_match() -> None:
+    cache_only = CostModel(queue_weight=0.0, bytes_per_token=1.0)
+    busy = cand("a", matched=200, prefill=10**6, decode=10**6, in_flight=500)
+    assert choose([cand("b", matched=100), busy], model=cache_only) == ("a", "affinity")
+
+
+def test_cost_aware_counts_a_short_match_by_what_it_saves() -> None:
+    """No minimum match: one cached block is worth one block of prefill."""
+    assert choose([cand("a", decode=100), cand("b", matched=256, decode=400)]) == ("a", "load")
+    assert choose([cand("a", decode=100), cand("b", matched=256, decode=150)]) == ("b", "affinity")
+
+
+# --- Cost-aware routing through the router
+
+
+def p2_request(prefix: str, n: int) -> bytes:
+    """Week 3's P2 shape at 4 bytes per token: 3,072 shared tokens, a short
+    unique tail, 64 out."""
+    return completion(prefix * 48 * BLOCK_BYTES + f"-{n}", max_tokens=64)
+
+
+def test_cost_aware_keeps_a_prefix_together_while_load_is_low() -> None:
+    r = fleet("cost-aware", "a", "b")
+    got = [r.pick(SCOPE, p2_request("p", n)) for n in range(5)]
+    assert [(s.worker.id, s.route_reason) for s in got if s] == [("a", "no_match")] + [("a", "affinity")] * 4
+    assert all(s is not None and s.score is not None for s in got)
+    assert got[1] is not None and got[1].score is not None and got[1].score.queue > 0, "the first is still on a"
+    new_prefix = r.pick(SCOPE, p2_request("q", 0))
+    assert new_prefix is not None and new_prefix.worker.id == "b", "a new prefix goes where there is less work"
+
+
+def test_cost_aware_follows_short_prompts_only_while_the_queue_is_tiny() -> None:
+    """A 513-token prompt saves about 37 ms of prefill; one queued request
+    with the default 256 output tokens costs 0.3 × 325 ≈ 97. So the second
+    request with this prefix already goes to the idle worker."""
+    r = fleet("cost-aware", "a", "b")
+    got = [pick(r, f"pppppppp{n}") for n in range(2)]
+    assert [(s.worker.id, s.route_reason) for s in got] == [("a", "no_match"), ("b", "load")]
+
+
+def test_cost_aware_diverts_from_a_busy_cache_and_returns_when_it_frees() -> None:
+    r = fleet("cost-aware", "a", "b")
+    first = r.pick(SCOPE, p2_request("p", 0))
+    assert first is not None and first.worker.id == "a"
+    a = r.registry.states[0]
+    long_stream = Work(0, 2000)  # 0.3 × 1.27 × 2,000 ≈ 762 > the 223 that a's cache saves
+    r.registry.reserve(a, long_stream)
+    diverted = r.pick(SCOPE, p2_request("p", 1))
+    assert diverted is not None and (diverted.worker.id, diverted.route_reason) == ("b", "load")
+    r.registry.release("a", long_stream)
+    back = r.pick(SCOPE, p2_request("p", 2))
+    assert back is not None and (back.worker.id, back.route_reason) == ("a", "affinity")
+
+
+def test_snapshot_and_startup_config_show_each_policys_own_settings() -> None:
+    def config(policy: str) -> set[str]:
+        snap = fleet(policy, "a").snapshot()
+        return set(snap) - {"policy", "workers"}
+
+    assert config("least-request") == config("round-robin") == {"work_estimate"}
+    assert config("prefix-aware") == config("prefix-hash") == {"affinity", "work_estimate"}
+    assert config("cost-aware") == {"cost"}
+    w = fleet("cost-aware", "a").snapshot()["workers"][0]
+    assert (w["reserved_prefill_tokens"], w["reserved_decode_tokens"]) == (0, 0)

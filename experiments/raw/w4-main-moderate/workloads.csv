@@ -1,0 +1,2 @@
+workload,round,prefixes,zipf,seed,bytes_per_token,index_bytes
+P2,1,80,0,1201,7.266,1395072

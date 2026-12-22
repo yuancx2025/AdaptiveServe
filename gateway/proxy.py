@@ -33,6 +33,8 @@ from typing import Any, Protocol
 
 import httpx
 
+from gateway.cost import Score, Work
+
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
 Receive = Callable[[], Awaitable[Message]]
@@ -59,12 +61,16 @@ class Selection:
     prompt_bytes: int | None = None
     prefix_matched_bytes: int | None = None
     route_reason: str | None = None
+    # Set by a picker that keeps a work ledger: the work reserved on the
+    # worker, released from here so exactly that much is freed.
+    work: Work | None = None
+    score: Score | None = None  # set by cost-aware routing: the winner's score
 
 
 class Picker(Protocol):
     """Chooses a worker for a request: StaticPicker, or gateway.router.Router
-    (round-robin, least-request, prefix-aware). Prefix-aware routing is why
-    the already-read body is passed in. All methods run on the event
+    (round-robin, least-request, prefix-aware, cost-aware). Reading the
+    prompt and max_tokens is why the already-read body is passed in. All methods run on the event
     loop, so they must be fast and must not block or await.
 
     pick() returns the selection, or None if no worker is available. A picker that tracks load
@@ -354,6 +360,7 @@ class Proxy:
                     )
                     # aiter_raw: bytes exactly as the worker sent them, never
                     # decompressed or re-chunked.
+                    chunks = 0
                     async for chunk in resp.aiter_raw():
                         if not chunk:
                             continue
@@ -363,6 +370,9 @@ class Proxy:
                                 self.hooks.first_byte(rs)
                         await self._send(send, {"type": "http.response.body", "body": chunk, "more_body": True})
                         rs.bytes += len(chunk)
+                        chunks += 1
+                        if chunks % _YIELD_EVERY_CHUNKS == 0:
+                            await asyncio.sleep(0)  # let other streams run; see _YIELD_EVERY_CHUNKS
                     self._release(rs)  # the worker is done; see Picker.release
                     await self._send(send, {"type": "http.response.body", "body": b"", "more_body": False})
                     rs.outcome = _relayed_outcome(resp.status_code)
@@ -477,6 +487,12 @@ class Proxy:
             for name in ("in_flight_at_selection", "prompt_bytes", "prefix_matched_bytes", "route_reason"):
                 if (value := getattr(rs.selection, name)) is not None:
                     fields[name] = value
+            if (work := rs.selection.work) is not None:
+                fields["est_prefill_tokens"] = work.prefill_tokens
+                fields["est_decode_tokens"] = work.decode_tokens
+            if (score := rs.selection.score) is not None:
+                fields["cost_queue"] = round(score.queue, 3)
+                fields["cost_prefill"] = round(score.prefill, 3)
         if rs.routing_duration_ms is not None:
             fields["routing_duration_ms"] = rs.routing_duration_ms
         if rs.first_byte_at is not None:
@@ -495,6 +511,19 @@ class Proxy:
 # normally been cancelled already, so they end within milliseconds; the bound
 # only stops a stuck one from hanging shutdown.
 _DRAIN_TIMEOUT = 5.0
+
+# The relay gives the event loop back after this many chunks. Without it, a
+# backlog goes out in one task step: a read from the worker takes up to 64 KiB,
+# h11 hands over every chunk in it from memory, and uvicorn's send() returns at
+# once unless the client pushes back. 64 KiB of small SSE events is ~400 chunks:
+# ~20 ms with the loop held in production (~160 ms in the debug-mode test
+# servers), while no other stream moves. A backlog builds when the relay falls
+# behind the worker: a client or network that stalls and then catches up, or a
+# worker that is faster than the relay. The cost is per chunk (~25 us), not per
+# byte, and bytes per step are already capped by the read size, so the bound is
+# a count. 32 chunks is ~1 ms, far below a ~20 ms decode step and the 100 ms
+# test guard; the extra loop turns did not change CPU per chunk measurably.
+_YIELD_EVERY_CHUNKS = 32
 
 
 def _relayed_outcome(status: int) -> Outcome:

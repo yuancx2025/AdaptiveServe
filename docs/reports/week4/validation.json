@@ -1,0 +1,12 @@
+{
+  "gate_pass": true,
+  "expected_cells": 52,
+  "validated_cells": 52,
+  "completed_requests": 83200,
+  "max_gateway_cpu_percent": 30.0,
+  "max_cache_gap_percentage_points": 0.6700000000000039,
+  "max_paired_send_delta_ms": 3.0559832230210304,
+  "errors": [],
+  "warnings": [],
+  "commit": "527f7dd786b548c14699196ab756d91796cf74c0"
+}

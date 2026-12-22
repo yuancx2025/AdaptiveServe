@@ -1,0 +1,5 @@
+name,num_prompts,offered_rate,expect_output_len
+P2_round-robin_rate8_r1,1600,8,64
+P2_least-request_rate8_r1,1600,8,64
+P2_prefix-aware_rate8_r1,1600,8,64
+P2_cost-aware_rate8_r1,1600,8,64

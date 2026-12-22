@@ -4,7 +4,15 @@ import json
 
 import pytest
 
-from gateway.kvindex import BLOCK_BYTES, MAX_BODY_BYTES, MAX_INDEXED_BYTES, PrefixIndex, Prompt, read_prompt
+from gateway.kvindex import (
+    BLOCK_BYTES,
+    MAX_BODY_BYTES,
+    MAX_INDEXED_BYTES,
+    MAX_OUTPUT_TOKENS,
+    PrefixIndex,
+    Prompt,
+    read_prompt,
+)
 
 
 def prompt(blocks: str, tail: str = "end") -> Prompt:
@@ -122,3 +130,32 @@ def test_totals_add_up() -> None:
 def test_rejects_a_capacity_below_one_block() -> None:
     with pytest.raises(ValueError, match="capacity"):
         PrefixIndex(["a"], BLOCK_BYTES - 1)
+
+
+@pytest.mark.parametrize(
+    ("value", "want"),
+    [
+        (16, 16),
+        (1, 1),
+        (MAX_OUTPUT_TOKENS + 1, MAX_OUTPUT_TOKENS),  # clamped, so the cost score cannot overflow
+        (10**400, MAX_OUTPUT_TOKENS),
+        (0, None),
+        (-5, None),
+        (16.0, None),
+        ("16", None),
+        (True, None),
+        (None, None),
+    ],
+)
+def test_max_tokens_is_read_in_the_same_parse(value: object, want: int | None) -> None:
+    assert read(json.dumps({"prompt": "hi", "max_tokens": value}).encode()).max_tokens == want
+
+
+def test_max_tokens_missing_is_none() -> None:
+    assert read(b'{"prompt": "hi"}').max_tokens is None
+
+
+def test_without_an_index_the_prompt_is_measured_but_not_hashed() -> None:
+    body = json.dumps({"prompt": "x" * 5 * BLOCK_BYTES, "max_tokens": 7}).encode()
+    assert read_prompt("/v1/completions", body, index=False) == Prompt(5 * BLOCK_BYTES, (), 7)
+    assert len(read_prompt("/v1/completions", body).blocks) == 5

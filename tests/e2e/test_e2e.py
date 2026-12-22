@@ -7,7 +7,9 @@ Week 1 streaming contract:
   4. a silent worker is cut off by the idle timer;
   5. long streams survive the body-read timeout (there is no whole-response
      timeout anywhere);
-  6. concurrent streams progress together on the gateway's one event loop.
+  6. concurrent streams progress together on the gateway's one event loop;
+  7. a worker that streams faster than the relay does not make it hold the
+     event loop while it catches up.
 """
 
 from __future__ import annotations
@@ -20,10 +22,10 @@ from dataclasses import dataclass
 import httpx
 
 from gateway.app import build_app
-from gateway.proxy import Config, Proxy, StaticPicker, Worker
+from gateway.proxy import _YIELD_EVERY_CHUNKS, Config, Proxy, StaticPicker, Worker
 from mockworker import Config as MockConfig
 from mockworker import Server as MockServer
-from tests.conftest import wait_for
+from tests.conftest import ChunksPerStep, wait_for
 
 
 @dataclass
@@ -129,3 +131,27 @@ def test_concurrent_streams_progress_independently(serve) -> None:
     # Each stream takes ~400 ms. If the gateway served them one after the
     # other, one would start only after the other ended.
     assert max(a[0].at, b[0].at) < min(a[-1].at, b[-1].at), "the streams did not overlap"
+
+
+def test_unpaced_stream_does_not_hold_the_loop(serve) -> None:
+    """With no delay between tokens the worker outruns the relay, and a
+    backlog builds in the gateway's upstream socket. Relaying it in one go
+    held the loop for ~170 ms under `make test`, which the no_blocked_loop
+    fixture reports; counting chunks per task step catches it at any speed."""
+    mock = MockServer(MockConfig())
+    proxy = Proxy(Config(), StaticPicker(Worker("mock-0", httpx.URL(serve(mock, lifespan="off")))))
+    inner = build_app(proxy)
+    steps = ChunksPerStep()
+
+    async def counting(scope, receive, send) -> None:
+        async def counted(msg) -> None:
+            if msg.get("body"):
+                steps.chunk()
+            await send(msg)
+
+        await inner(scope, receive, counted)
+
+    events, status, err = stream(serve(counting), 4000, {"X-Mock-ITL-Ms": "0"})
+    assert err is None and status == 200, err
+    assert len(events) == 4001 and events[-1].data == "[DONE]"
+    assert steps.longest <= _YIELD_EVERY_CHUNKS, f"relayed {steps.longest} chunks without yielding"

@@ -46,7 +46,8 @@ CACHE_COUNTERS = {
     "query_tokens": ("vllm:prefix_cache_queries_total",),
     "hit_tokens": ("vllm:prefix_cache_hits_total",),
 }
-FIELDS = ["unix_time", "worker", "health", "gw_in_flight", *GAUGES]
+WORK_FIELDS = ("reserved_prefill_tokens", "reserved_decode_tokens")
+FIELDS = ["unix_time", "worker", "health", "gw_in_flight", *GAUGES, *WORK_FIELDS]
 FETCH_ERRORS = (OSError, HTTPException, ValueError)  # refused, timeout, HTTP error status, bad JSON
 
 # Everything here is on loopback: ignore any proxy set in the environment.
@@ -117,7 +118,8 @@ def sample(gateway: str, out: Path, interval: float, duration: float | None, tim
                 gateway_up = True
             for w in workers:
                 gauges = engine_metrics(w["url"], timeout)
-                writer.writerow([f"{now:.3f}", w["id"], w["health"], w["in_flight"], *map(fmt, gauges.values())])
+                writer.writerow([f"{now:.3f}", w["id"], w["health"], w["in_flight"], *map(fmt, gauges.values()),
+                                 *(w.get(k, "") for k in WORK_FIELDS)])
             f.flush()
             # Next tick on the fixed schedule; ticks missed while slow are skipped.
             tick = max(tick + 1, math.ceil((time.monotonic() - start) / interval))

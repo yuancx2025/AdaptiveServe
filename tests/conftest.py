@@ -14,6 +14,7 @@ bug that hurts every stream at once.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import socket
 import threading
@@ -87,6 +88,31 @@ def no_blocked_loop() -> Iterator[None]:
     finally:
         logger.removeHandler(handler)
     assert not handler.hits, "event loop was blocked:\n" + "\n".join(handler.hits)
+
+
+class ChunksPerStep:
+    """Counts the body chunks a task sends without giving the event loop back.
+
+    Call chunk() at every body chunk, from the task that sends it. The first
+    chunk of a run schedules a marker callback, which the loop runs only once
+    that task yields; a chunk that finds the marker has run starts a new run.
+    `longest` is the most chunks sent in one task step. Unlike debug mode's
+    callback timings, it does not depend on how fast the machine is."""
+
+    def __init__(self) -> None:
+        self.longest = 0
+        self._run = 0
+        self._yielded = True
+
+    def chunk(self) -> None:
+        if self._yielded:
+            self._run, self._yielded = 0, False
+            asyncio.get_running_loop().call_soon(self._mark)
+        self._run += 1
+        self.longest = max(self.longest, self._run)
+
+    def _mark(self) -> None:
+        self._yielded = True
 
 
 def wait_for(cond: Callable[[], bool], timeout: float = 2.0) -> None:

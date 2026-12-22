@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import sys
 from collections import Counter
 from pathlib import Path
@@ -47,14 +48,16 @@ from pathlib import Path
 COLUMNS = [
     "num_prompts", "completed", "failed", "max_concurrency", "request_rate", "duration",
     "total_input_tokens", "total_output_tokens",
-    "request_throughput", "output_throughput", "total_token_throughput",
+    "request_throughput", "request_goodput", "output_throughput", "total_token_throughput",
     "mean_ttft_ms", "median_ttft_ms", "p95_ttft_ms", "p99_ttft_ms",
     "mean_tpot_ms", "median_tpot_ms", "p95_tpot_ms",
     "mean_itl_ms", "median_itl_ms", "p95_itl_ms", "p99_itl_ms",
     "median_e2el_ms", "p95_e2el_ms",
 ]
 # Mean tokens per completed request, computed here.
-DERIVED = ["mean_input_tokens", "mean_output_tokens"]
+DERIVED = ["mean_input_tokens", "mean_output_tokens", "offered_rate", "achieved_rate",
+           "achieved_over_offered", "duration_over_offer_window", "goodput_share",
+           "client_send_span_s", "client_span_over_offer_window"]
 # --ignore-eos fixes the output length, but some vLLM versions count output
 # tokens by re-tokenizing the text, which can be off by a token or two.
 LENGTH_TOLERANCE = 0.01
@@ -110,6 +113,9 @@ def route_check(before: dict, after: dict) -> tuple[dict[str, int], list[str]]:
         if changes := w["transitions"] - start[wid]["transitions"]:
             problems.append(f"{wid} health transitions during the run: {changes}")
         for when, snap in (("start", start[wid]), ("end", w)):
+            for field in ("reserved_prefill_tokens", "reserved_decode_tokens"):
+                if snap.get(field, 0):
+                    problems.append(f"{wid} {field} at the {when}: {snap[field]}")
             if snap["in_flight"]:
                 problems.append(f"{wid} requests in flight at the {when}: {snap['in_flight']}")
         finished = Counter(w["outcomes"]) - Counter(start[wid]["outcomes"])
@@ -156,6 +162,68 @@ def share(after: dict, before: dict, part: str, whole: str) -> float | None:
     return (values[0] - values[2]) / (values[1] - values[3])
 
 
+def rate_metrics(data: dict, expected_prompts: int | None, offered: float | None) -> list[float | str]:
+    def positive(value):
+        try:
+            number = float(value)
+            return number if math.isfinite(number) and number > 0 else None
+        except (ValueError, TypeError):
+            return None
+
+    rate = positive(offered if offered is not None else data.get("request_rate"))
+    duration = positive(data.get("duration"))
+    sent = expected_prompts or data.get("num_prompts")
+    completed = data.get("completed")
+    achieved = completed / duration if duration and isinstance(completed, int) else None
+    ratio = achieved / rate if achieved is not None and rate else None
+    slowdown = duration * rate / sent if duration and rate and sent else None
+    goodput = data.get("request_goodput")
+    share = goodput * duration / sent if isinstance(goodput, int | float) and duration and sent else None
+    # Absolute client clocks vary across processes; the first-to-last span
+    # measures pacing independently of the final response's drain time.
+    starts = data.get("start_times")
+    span = max(starts) - min(starts) if isinstance(starts, list) and len(starts) > 1 else None
+    span_ratio = span * rate / sent if span is not None and rate and sent else None
+    values = (rate, achieved, ratio, slowdown, share, span, span_ratio)
+    return [round(value, 6) if value is not None else "" for value in values]
+
+
+def peak_work(events: Path, samples: Path) -> dict[str, dict[str, float]]:
+    """One-second sampled maxima inside each measurement window (not instantaneous peaks)."""
+    with events.open(newline="") as f:
+        rows = list(csv.DictReader(f))
+    begins = {r["detail"]: float(r["unix_time"]) for r in rows if r["event"] == "run_start"}
+    ends = {r["detail"]: float(r["unix_time"]) for r in rows if r["event"] == "run_end"}
+    result: dict[str, dict[str, float]] = {}
+    with samples.open(newline="") as f:
+        for row in csv.DictReader(f):
+            t = float(row["unix_time"])
+            for name, begin in begins.items():
+                if name not in ends or not begin <= t <= ends[name]:
+                    continue
+                peaks = result.setdefault(name, {})
+                for field in ("reserved_prefill_tokens", "reserved_decode_tokens", "running", "waiting"):
+                    value = row.get(field)
+                    if value not in (None, ""):
+                        key = f"peak_{field}_{row['worker']}"
+                        peaks[key] = max(peaks.get(key, 0), float(value))
+    # Process sampler files are per gateway instance. Only samples inside the
+    # benchmark interval count, not startup or warmup.
+    for name, begin in begins.items():
+        cpu_file = events.parent / f"gateway-cpu-{name}.csv"
+        if name not in ends or not cpu_file.exists():
+            continue
+        with cpu_file.open(newline="") as f:
+            cpu = sorted(float(r["cpu_percent"]) for r in csv.DictReader(f)
+                         if begin <= float(r["unix_time"]) <= ends[name])
+        if cpu:
+            result.setdefault(name, {}).update({
+                "gateway_cpu_peak_percent": cpu[-1],
+                "gateway_cpu_p95_percent": cpu[math.ceil(0.95 * len(cpu)) - 1],
+            })
+    return result
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("results_dir", type=Path)
@@ -163,9 +231,16 @@ def main() -> None:
     ap.add_argument("--expect-output-len", type=int, help="output tokens every request should produce")
     ap.add_argument("--routes", type=Path, help="folder of <run>-before.json / <run>-after.json route snapshots")
     ap.add_argument("--expected-runs", type=Path, help="planned benchmark cells and prompt counts (CSV)")
+    ap.add_argument("--events", type=Path, help="measurement windows (events.csv)")
+    ap.add_argument("--route-samples", type=Path, help="sampled worker work and engine gauges")
     args = ap.parse_args()
+    if bool(args.events) != bool(args.route_samples):
+        ap.error("--events and --route-samples must be used together")
+    peaks = peak_work(args.events, args.route_samples) if args.events else {}
 
     expected: dict[str, int] = {}
+    offered_rates: dict[str, float] = {}
+    output_lengths: dict[str, int] = {}
     if args.expected_runs:
         with args.expected_runs.open(newline="") as f:
             for row in csv.DictReader(f):
@@ -174,6 +249,10 @@ def main() -> None:
                 if name in expected or count < 1:
                     sys.exit(f"invalid or duplicate planned benchmark: {name}")
                 expected[name] = count
+                if row.get("offered_rate"):
+                    offered_rates[name] = float(row["offered_rate"])
+                if row.get("expect_output_len"):
+                    output_lengths[name] = int(row["expect_output_len"])
         if not expected:
             sys.exit(f"no planned runs in {args.expected_runs}")
 
@@ -189,7 +268,14 @@ def main() -> None:
     for f in files:
         data = json.loads(f.read_text())
         expected_prompts = expected.get(f.stem)
-        problems, warnings = check(data, args.expect_output_len, expected_prompts)
+        problems, warnings = check(data, output_lengths.get(f.stem, args.expect_output_len), expected_prompts)
+        if f.stem in offered_rates:
+            if data.get("request_rate") != offered_rates[f.stem]:
+                problems.append("reported request rate differs from plan")
+            if data.get("max_concurrency") is not None:
+                problems.append("open-loop run unexpectedly had max_concurrency")
+            if data.get("request_goodput") is None:
+                problems.append("open-loop run missing request_goodput")
         if expected and expected_prompts is None and not f.stem.startswith("drill_"):
             problems.append("result was not in the planned matrix")
         routed: dict[str, int] = {}
@@ -207,6 +293,7 @@ def main() -> None:
             else:
                 message = "no route snapshots: routing not checked"
                 (warnings if expected_prompts is None else problems).append(message)
+        cache.update(peaks.get(f.stem, {}))
         runs.append((f.stem, data, routed, cache, problems, warnings))
     worker_ids = list(dict.fromkeys(w for _, _, routed, *_ in runs for w in routed))
     cache_columns = sorted({c for _, _, _, cache, *_ in runs for c in cache})
@@ -218,6 +305,7 @@ def main() -> None:
     for name, data, routed, cache, problems, warnings in runs:
         means = (per_request(data, "total_input_tokens"), per_request(data, "total_output_tokens"))
         derived = ["" if m is None else round(m, 1) for m in means]
+        derived += rate_metrics(data, expected.get(name), offered_rates.get(name))
         row = [name, *(data.get(c, "") for c in COLUMNS), *derived]
         writer.writerow([*row, *(routed.get(w, "") for w in worker_ids), *(cache.get(c, "") for c in cache_columns)])
         for w in warnings:

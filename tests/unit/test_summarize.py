@@ -194,3 +194,51 @@ def test_no_cache_columns_without_an_index(tmp_path: Path) -> None:
     routes = write_routes(tmp_path, "B_c8_r1", [worker("a", ok=5)], [worker("a", ok=25)])
     r = summarize(results, "--routes", str(routes))
     assert "hit" not in r.stdout and "reason" not in r.stdout
+
+
+def test_open_loop_rates_and_sampled_work(tmp_path: Path) -> None:
+    results = write_runs(
+        tmp_path / "results",
+        pilot={
+            **COMPLETE,
+            "duration": 5,
+            "request_rate": 5,
+            "request_goodput": 3,
+            "max_concurrency": None,
+            "start_times": [100, 104],
+        },
+    )
+    plan = tmp_path / "expected.csv"
+    plan.write_text("name,num_prompts,offered_rate,expect_output_len\npilot,20,5,128\n")
+    events = tmp_path / "events.csv"
+    events.write_text("unix_time,event,detail\n100,run_start,pilot\n105,run_end,pilot\n")
+    samples = tmp_path / "route-samples.csv"
+    samples.write_text(
+        "unix_time,worker,reserved_prefill_tokens,reserved_decode_tokens\n"
+        "99,a,999,999\n101,a,100,20\n102,a,50,30\n103,b,80,25\n"
+    )
+    (tmp_path / "gateway-cpu-pilot.csv").write_text(
+        "unix_time,cpu_percent,rss_kib\n99,99,1000\n101,10,1000\n103,35,1000\n"
+    )
+    r = summarize(results, "--expected-runs", str(plan), "--events", str(events), "--route-samples", str(samples))
+    assert r.returncode == 0, r.stderr
+    row = next(csv.DictReader(io.StringIO(r.stdout)))
+    assert float(row["achieved_over_offered"]) == 0.8
+    assert float(row["goodput_share"]) == 0.75
+    assert float(row["client_span_over_offer_window"]) == 1
+    assert float(row["peak_reserved_prefill_tokens_a"]) == 100
+    assert float(row["peak_reserved_decode_tokens_a"]) == 30
+    assert float(row["gateway_cpu_p95_percent"]) == 35
+
+
+def test_open_loop_rejects_wrong_rate_missing_goodput_and_live_reservation(tmp_path: Path) -> None:
+    results = write_runs(tmp_path / "results", pilot={**COMPLETE, "request_rate": 4, "max_concurrency": 2})
+    routes = write_routes(tmp_path, "pilot", [worker("a")], [{**worker("a", ok=20), "reserved_prefill_tokens": 10}])
+    plan = tmp_path / "expected.csv"
+    plan.write_text("name,num_prompts,offered_rate\npilot,20,5\n")
+    r = summarize(results, "--expected-runs", str(plan), "--routes", str(routes))
+    assert r.returncode == 1
+    assert "reported request rate differs from plan" in r.stderr
+    assert "open-loop run unexpectedly had max_concurrency" in r.stderr
+    assert "open-loop run missing request_goodput" in r.stderr
+    assert "a reserved_prefill_tokens at the end: 10" in r.stderr
