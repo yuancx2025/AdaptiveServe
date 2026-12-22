@@ -142,7 +142,7 @@ class Outcome(StrEnum):
 @dataclass
 class RequestState:
     """Passed to hooks and logged when the request finishes. Times are
-    time.monotonic() seconds."""
+    time.monotonic() seconds, except routed_at and released_at."""
 
     id: str
     method: str
@@ -160,6 +160,10 @@ class RequestState:
     selection: Selection | None = None
     routing_duration_ms: float | None = None
     slot_held: bool = False  # picked a worker whose slot is not released yet
+    # When the worker was picked and when its slot was freed, in Unix seconds:
+    # benchmarks compare them with times that other processes recorded.
+    routed_at: float | None = None
+    released_at: float | None = None
 
 
 Hook = Callable[[RequestState], None]
@@ -322,6 +326,7 @@ class Proxy:
         if selection is None:
             await self._fail(send, rs, 503, Outcome.NO_WORKER, pick_error)
             return
+        rs.routed_at = time.time()
         rs.worker = worker = selection.worker
         rs.slot_held = True
         rs.selection = selection
@@ -466,6 +471,7 @@ class Proxy:
         if rs.slot_held:
             rs.slot_held = False
             self.picker.release(rs)
+            rs.released_at = time.time()
 
     def _finish(self, rs: RequestState) -> None:
         # First, so the slot is freed and the outcome counted even if a hook
@@ -492,6 +498,8 @@ class Proxy:
             fields["policy"] = self.policy
         if rs.worker is not None:
             fields["worker"] = rs.worker.id
+            # Not rounded: they order events that are microseconds apart.
+            fields["routed_at"], fields["released_at"] = rs.routed_at, rs.released_at
         if rs.selection is not None:
             for name in ("in_flight_at_selection", "prompt_bytes", "prefix_matched_bytes", "route_reason", "shadow"):
                 if (value := getattr(rs.selection, name)) is not None:

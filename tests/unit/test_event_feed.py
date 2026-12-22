@@ -4,17 +4,20 @@ mock (tests/e2e/test_cache_events.py), does not produce on demand."""
 from __future__ import annotations
 
 import asyncio
+import json
 import tempfile
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 import httpx
 import msgspec
+import pytest
 import zmq
 import zmq.asyncio
 
+from benchmarks.event_recorder import record
 from gateway.app import build_app
-from gateway.kvevents import Endpoint, EventFeed, Frame, Timing
+from gateway.kvevents import Endpoint, EventFeed, Frame, Timing, read_frames
 from gateway.observed import ObservedIndex
 from gateway.proxy import Config, Proxy, StaticPicker, Worker
 from tests.conftest import ChunksPerStep, running
@@ -297,3 +300,56 @@ def test_the_gateway_starts_the_feed_before_serving_and_closes_it() -> None:
     with running(app):
         assert Feed.calls == ["start"]
     assert Feed.calls == ["start", "aclose"]
+
+
+# --- benchmarks/event_recorder.py, which is this listener with a file
+
+
+def test_a_recording_has_every_batch_once_and_in_order(tmp_path, capsys) -> None:
+    async def scenario() -> bool:
+        with tempfile.TemporaryDirectory(prefix="kv", dir="/tmp") as directory:
+            engine = ScriptedEngine(directory)
+            engine.buffer = [(n, batch(10 + n, "a")) for n in range(3)]
+            task, stop = asyncio.create_task(engine.run()), asyncio.Event()
+            recording = asyncio.create_task(record({"a": engine.endpoint}, str(tmp_path / "f"), stop))
+            await until(lambda: (tmp_path / "f").exists() and len((tmp_path / "f").read_text().splitlines()) == 3)
+            engine.buffer += [(n, batch(10 + n, "a")) for n in range(3, 6)]
+            await engine.send(*engine.buffer[5])  # 3 and 4 were lost
+            await until(lambda: len((tmp_path / "f").read_text().splitlines()) == 6)
+            engine.buffer = [(n, batch(90 + n, "a")) for n in range(2)]
+            await engine.send(*engine.buffer[1])
+            await until(lambda: len((tmp_path / "f").read_text().splitlines()) == 8)
+            stop.set()
+            complete = await recording
+            task.cancel()
+            await asyncio.wait([task])
+            return complete
+
+    assert asyncio.run(scenario())
+    assert [f.seq for f in read_frames(tmp_path / "f")] == [0, 1, 2, 3, 4, 5, 0, 1]
+    assert (tmp_path / "f").stat().st_mode & 0o777 == 0o600, "it contains prompts"
+    assert capsys.readouterr().out == "a: 8 batches, 1 engine restarts\n"
+
+
+@pytest.mark.parametrize(("first", "answers", "problem"), [(4, True, "no longer had"), (0, False, "were missing")])
+def test_an_incomplete_recording_says_so(tmp_path, capsys, first: int, answers: bool, problem: str) -> None:
+    async def scenario() -> bool:
+        with tempfile.TemporaryDirectory(prefix="kv", dir="/tmp") as directory:
+            engine = ScriptedEngine(directory)
+            engine.buffer, engine.answers = [(first, batch(10, "a"))], answers
+            task, stop = asyncio.create_task(engine.run()), asyncio.Event()
+            recording = asyncio.create_task(
+                record({"a": engine.endpoint}, str(tmp_path / "f"), stop, Timing(startup=0.2))
+            )
+            await until(lambda: bool(engine.asked))
+            await asyncio.sleep(0.05)
+            stop.set()
+            complete = await asyncio.wait_for(recording, 10)
+            task.cancel()
+            await asyncio.wait([task])
+            return complete
+
+    assert not asyncio.run(scenario())
+    out = capsys.readouterr().out
+    assert "INCOMPLETE" in out and problem in out
+    assert all(json.loads(line)["worker"] == "a" for line in (tmp_path / "f").read_text().splitlines())

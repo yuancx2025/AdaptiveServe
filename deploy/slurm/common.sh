@@ -214,12 +214,13 @@ worker_events() {
   echo "$1=$socket.pub,$socket.rep"
 }
 
-# job_ports: sets GW_PORT, PORT_A and PORT_B from the Slurm job ID. Every job
-# on a node shares loopback, so fixed ports collide. The range stays below
+# job_ports: sets GW_PORT, PORT_A and PORT_B from the Slurm job ID, or from
+# this shell's PID when there is no Slurm job. Every job on a node shares
+# loopback, so fixed ports collide. The range stays below
 # 32768, where Linux takes ports for outgoing connections. Fails if one of
 # the ports already has a listener.
 job_ports() {
-  local base=$(( 20000 + ${SLURM_JOB_ID:?not inside a Slurm job} % 1200 * 10 )) p
+  local base=$(( 20000 + ${SLURM_JOB_ID:-$$} % 1200 * 10 )) p
   GW_PORT=$base PORT_A=$(( base + 1 )) PORT_B=$(( base + 2 ))
   for p in "$GW_PORT" "$PORT_A" "$PORT_B"; do
     if [[ $(ss -ltn "sport = :$p") == *LISTEN* ]]; then
