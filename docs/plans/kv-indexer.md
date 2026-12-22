@@ -1,7 +1,8 @@
 # KV indexer plan: from guessed to observed cache state
 
 Written December 22, 2026. SW-0 is built, and CPU-0 passed on macOS. The
-event-driven gateway and GPU-6 comparison are still planned.
+event-driven gateway and GPU-6 comparison are still planned. Building the event
+feed has its own plan, [kv-events.md](kv-events.md).
 
 **Question.** The gateway guesses what each replica has cached from the prompts
 it sent there. vLLM can publish what it really stores and evicts. How much
@@ -13,8 +14,8 @@ restarts test where the extra information could change a decision.
 
 1. IX-1 measures decision-time error against vLLM's reported reuse on the
    selected replica, with coverage and recovery reported per workload.
-2. IX-2 verifies that an event gap, cache reset or worker replacement cannot
-   carry stale credit into routing. IX-3 enables event routing as an experiment.
+2. EV-4 verifies that an event gap, cache reset or worker replacement cannot
+   carry stale credit into routing. EV-5 enables event routing as an experiment.
 3. GPU-6 measures serving impact versus calibrated V0. A default change needs
    a concrete routing or recovery benefit and must clear the serving margins.
 
@@ -46,8 +47,8 @@ The versions are settings of two switches, described under Design.
 
 200 prompt pairs per text type, sharing 4,000 to 20,000 characters, Llama-3
 tokenizer, Apple M5. "Truth" is the number of leading 64-token blocks the two
-prompts share. **The cluster serves Qwen3, so IX-1 repeats this with its
-tokenizer.**
+prompts share. Qwen3's tokenizer was checked later, on real vLLM
+([results](kv-events.md#what-i-tested-first)).
 
 | Text | V0 error, 4 bytes/token | V0 error, measured bytes/token | Event match equals truth | Tokenize p99 | Event match p99 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -85,7 +86,7 @@ per token, 800 requests, 10 seeds. A cell is cache hits / p95 TTFT.
 
 The simulator gives the engine and the index the same byte blocks and does not
 cache generated tokens, so it cannot show tokenization error. The scripts are
-throwaway. IX-3 rebuilds these cases in `benchmarks/cache_sim.py` and must
+throwaway. EV-5 rebuilds these cases in `benchmarks/cache_sim.py` and must
 reproduce the table.
 
 ## Design
@@ -97,7 +98,7 @@ router ── match / record / release ──> CacheView
                                         ├─ feed:        what the engine told us
                                         └─ speculation: what we assume about prompts we sent
 
-match = told + max(0, assumed − told)      in bytes, from the start of the prompt
+match = max(told, assumed)      in bytes, from the start of the prompt
 ```
 
 | Switch | Question it answers | Settings |
@@ -122,6 +123,9 @@ cache hits / p95 TTFT.
 | `events` | `in-flight` | **V3** | 84.5% / 2,906 ms | 82.4% / 1,171 ms | 84.7% / 1,239 ms |
 | `events` | `lru` | rejected | 84.5% / 2,906 ms | 82.4% / 1,171 ms | 84.7% / 1,239 ms |
 
+- **The restart column assumes a complete replay.** vLLM keeps a limited number of
+  batches. If the oldest are gone, V3 does not know the most used prefixes
+  ([known limits](kv-events.md#known-limits)).
 - **Speculation handles bursts, the feed handles memory.** Each switch fixes a
   different column, and only having both on does well in all three.
 - **`events` with `lru` is refused at startup.** A guess that outlives its
@@ -144,55 +148,11 @@ routes and the others only log:
 `--index-shadow events/in-flight --index-shadow events/none`. They share one copy
 of what the engine reported, and each keeps its own guesses.
 
-### Swapping how events arrive
+### The event index and the listener
 
-The feed has three parts, so a new way to communicate replaces only the first.
-
-| Part | Job | Versions |
-| --- | --- | --- |
-| Source | Yields raw frames with a sequence number, and replays from a number | vLLM's ZMQ socket, a recorded file |
-| Decoder | Turns a frame into store, remove and clear. Detects gaps and asks for a replay | one |
-| `ObservedIndex` | Applies them, and answers how much of a prompt each worker has | one |
-
-The recorded file holds the same bytes the socket carried, so the offline replay
-runs the code the gateway runs. Another engine, or a shared index service, would
-need a source and maybe a decoder. Don't build those now.
-
-### The observed index
-
-```python
-# gateway/observed.py: pure, no sockets, event loop only, nothing awaits
-children: dict[Key, Counter[int]]           # parent key -> byte lengths of stored blocks
-held: dict[WorkerId, Counter[Key]]          # blocks the engine says it has, with copies
-engine_key: dict[WorkerId, dict[bytes, Key]]  # engine hash -> our key, for BlockRemoved
-complete: dict[WorkerId, bool]              # False after a gap that replay could not fill
-```
-
-**Store.** Turn the block's token IDs into bytes with a table read once from
-`tokenizer.json`. The block's key is a hash of its parent's key and those bytes.
-**Match.** Start at the root. For each stored length, hash that many bytes of
-the prompt and look the key up. One walk serves all workers.
-
-Rules that come from reading vLLM 0.34.0:
-
-- **Count copies.** vLLM can cache the same block twice, and publishes a store
-  and a remove for each copy. With a plain set, the first remove would drop a
-  block that is still cached.
-- **Skip what cannot be keyed.** Drop blocks with an unknown parent, or with
-  `extra_keys` (LoRA, `cache_salt`, images). A missed match costs one prefill.
-  A false one sends requests to the wrong replica.
-- **Track the engine generation.** A new vLLM publisher starts its sequence at
-  zero, so a replay can contain the same sequence number from a different
-  engine. Use an engine-generation identifier from the launcher where available.
-  Clear the worker when continuity cannot be established. Invalidate old
-  in-flight guesses when the worker is replaced. Each release must affect only
-  the generation that recorded the request.
-- **A cache reset is published late.** `AllBlocksCleared` waits for the next
-  engine step, so an idle engine says nothing. The job must send a warm-up
-  request to each replica after a reset, and check the index is near empty.
-- **Events contain prompts.** Token IDs are the text. The default endpoint,
-  `tcp://*:5557`, listens on every interface of a shared node. Use `ipc://`
-  sockets in the job's private directory, and never log a payload.
+Designed in [kv-events.md](kv-events.md): one tree per worker keyed by vLLM's own
+block hashes, a listener that recovers from gaps and restarts, and engine
+generations.
 
 ## Order
 
@@ -202,15 +162,15 @@ Rules that come from reading vLLM 0.34.0:
 | CPU-0 | Try real vLLM on this laptop | – | none | laptop |
 | IX-0 | Client that records truth per request | – | `benchmarks/`, `deploy/` | laptop |
 | CPU-1 | Record traces and events on real vLLM | CPU-0, IX-0 | none | laptop |
-| IX-1 | Pure index, and offline replay of V0 to V3 | CPU-1 to finish, nothing to start | `gateway/observed.py`, `benchmarks/index_replay.py` | laptop |
-| IX-2 | Subscriber, mock events, shadow views | SW-0, IX-1 | `gateway/kvevents.py`, `app.py`, `__main__.py`, `mockworker/`, ADR 0008 | laptop |
-| IX-3 | Route on V2 or V3 | IX-2 | `__main__.py`, `cache_sim.py` | laptop |
+| EV-1, EV-2 | Build the event index and read vLLM's format | SW-0 | see [kv-events.md](kv-events.md) | laptop |
+| IX-1 | Offline replay of V0 to V3, and the decision gate | CPU-1, EV-2 | `benchmarks/index_replay.py` | laptop |
+| EV-3 to EV-5 | Listen, then route on V2 or V3 | IX-1's gate | see [kv-events.md](kv-events.md) | laptop |
+| IX-3 | Commit the predictions | EV-5 | `benchmarks/cache_sim.py` | laptop |
 | GPU-6 | Paired GPU comparison | IX-3, committed predictions, two GPUs | none | about 2 to 2.5 h for the initial matrix |
 | IX-4 | Report 05, decide the default | GPU-6 | `docs/`, `README.md`, `CLAUDE.md` | laptop |
 
 The GPU budget uses Week 4's 24 cells in 77 minutes and allows time for
-the client pilot and restart setup. Run CPU-0 and IX-0 in parallel. IX-1's
-pure index and IX-2's mock event fixtures can also start independently.
+the client pilot and restart setup. IX-0 and EV-1 can start independently.
 
 **If the GPU is still away when IX-3 is done**, publish the accuracy and
 recovery results, leave V0 as the default, and start Week 5. Admission control
@@ -275,7 +235,7 @@ change the router.
       Existing tests keep their assertions, except one that listed the top-level
       keys of `/debug/workers`: it now allows `index`.
 - [x] `/debug/workers` and the startup log show the setting, as
-      `"index": {"speculation": "lru"}`. IX-2 adds the feed there.
+      `"index": {"speculation": "lru"}`. EV-5 adds the feed there.
 - [x] **Cost, on a laptop with 32 KB prompts:** `pick()` takes the same time as
       before (about 90 µs). Releasing a prompt takes 14 µs with `in-flight`.
 
@@ -371,9 +331,7 @@ policy and effective capacity comparable between V0 and V1 so that V1 tests
 token boundaries. Calibrate V0 capacity on a separate sizing run, freeze it
 before scoring, and keep the documented “tokens × 4” setting as a control.
 
-- [ ] **Unit checks.** Store, remove, duplicate copies, unknown parents, clear,
-      worker replacement and gaps with and without replay. Compare random
-      sequences to a simple cache model.
+- [ ] **Unit checks.** In EV-1 and EV-2.
 - [ ] **Engine-time replay.** Validate the byte matcher against independently
       captured cache state immediately before prefix lookup. Apply vLLM's
       last-token cap and block alignment. Use an instrumented engine run or
@@ -410,40 +368,11 @@ disagreements without all-replica truth as hypotheses for GPU-6. A signed
 average, a gain against the sizing control, or better match accuracy alone
 is insufficient to promote V3.
 
-## IX-2: Listen in the gateway, route as before
+## IX-3: Commit the predictions
 
-V0 still routes. V2 and V3 run as shadow views and log their match lengths, so a
-mistake cannot affect traffic. This step adds `--index-feed` and `--index-shadow`.
+IX-2 (listen in the gateway) and the building half of IX-3 (route on events) are
+now EV-3 to EV-5 in [kv-events.md](kv-events.md).
 
-- [ ] **ADR 0008** before the code. It lets the gateway read vLLM's event stream,
-      which the README's architecture boundary does not list today. It adds
-      `pyzmq` and `msgspec`, imported only when events are on. vLLM imports
-      both, so its environment on the cluster has them.
-- [ ] Subscribe first, buffer live frames during replay, and deduplicate
-      ordered batches within the same engine generation. Start and stop the
-      subscriber in the app's lifespan, next to `HealthMonitor`.
-- [ ] The mock worker publishes the same wire format, with switches to drop,
-      repeat and delay batches.
-- [ ] **E2E:** cover loss, duplicates, an idle reset, a gateway restart and an
-      engine restart with reused sequence numbers. Hold an old request past
-      worker replacement and verify that its late release cannot remove a
-      new request's credit.
-- [ ] **Live:** a new `verify` feature file. `/debug/workers` shows observed
-      blocks, `complete`, the last sequence number and the age of the last event.
-- [ ] **Perf:** routing p99 stays under 1 ms with 32 KiB prompts (0.68 ms
-      today), a batch of 64 blocks applies in under 1 ms, and `make test`'s
-      event-loop check passes. If routing goes over, stop hashing prompts twice.
-
-## IX-3: Route on observed state
-
-Enable event routing only after the shadow recovery checks pass. Give a
-worker with uncertain continuity no observed credit until its feed is
-reconciled. Apply the same generation boundary to speculative credit.
-
-- [ ] Startup refuses `events` with `lru`, and `events` without an endpoint for
-      every worker.
-- [ ] **Simulator:** add the event delay, B8, the restart and unreadable traffic.
-      It reproduces the tables above, and V3 is within 0.5 points of V0's hits on P2, P3 and B8.
 - [ ] **Predictions committed** before GPU-6, including the churn workload
       and the serving margins. Use simulated event delay for the GPU
       predictions. Label delay measured on CPU as CPU timing.
@@ -521,9 +450,9 @@ fixed and leave the publisher drain attached in the enabled case.
 - Whether V2's loss on bursts is as large as simulated, and V3 closes it.
 - The real event delay under load, and what publishing costs the engine.
 
-CPU-1 settles whether Qwen3's tokenizer matches as well as Llama-3's did. I
-expect it to normalize some Unicode text first, which would make those matches
-too short.
+Qwen3's tokenizer is no longer an open question. On real vLLM the byte matching
+was exact for Markdown, Python, JSON and Chinese, and too short for characters
+typed as a letter plus an accent.
 
 ## Decisions for you
 
