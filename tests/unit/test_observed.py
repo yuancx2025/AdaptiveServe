@@ -440,6 +440,92 @@ def test_the_prompts_text_is_read_only_for_a_feed_and_never_kept(monkeypatch) ->
     assert "ppp" not in repr(prompt("pppp"))
 
 
+# --- Shadow views
+
+
+def shadowed(ix: ObservedIndex, policy: str = "prefix-aware") -> Router:
+    """Routes with lru; the event views only watch."""
+    reg = Registry([Worker(i, httpx.URL(f"http://{i}")) for i in "ab"])
+    for i in "ab":
+        reg.record_probe(i, True, "test")
+    shadows = [CacheView("ab", "in-flight", feed=ix), CacheView("ab", "none", feed=ix), CacheView("ab", "in-flight")]
+    return Router(reg, policy, CacheView("ab", "lru", 1000 * BLOCK_BYTES), shadows=shadows)
+
+
+def test_shadow_views_say_what_they_would_have_done() -> None:
+    ix = letters_index()
+    r = shadowed(ix)
+    cache(ix, "pppp", worker="b")  # b has it, but this gateway never sent it there
+    first = pick(r, "ppppq")
+    assert (first.worker.id, first.prefix_matched_bytes) == ("a", 0), "the routing view decides"
+    assert first.shadow == {
+        "events/in-flight": {"matched_bytes": 0, "worker": "b"},
+        "events/none": {"matched_bytes": 0, "worker": "b"},
+        "none/in-flight": {"matched_bytes": 0, "worker": "a"},
+    }
+    second = pick(r, "ppppq")
+    assert second.worker.id == "a" and second.shadow is not None
+    assert second.shadow["events/in-flight"]["matched_bytes"] == 5 * BLOCK_BYTES, "recorded where it really went"
+    assert second.shadow["events/none"]["matched_bytes"] == 0
+    snapshot = r.snapshot()
+    assert snapshot["shadows"] == ["events/in-flight", "events/none", "none/in-flight"]
+    a = snapshot["workers"][0]
+    assert a["shadow"]["events/in-flight"]["indexed_blocks"] == a["shadow"]["none/in-flight"]["indexed_blocks"] == 5
+    assert a["feed"] == {"blocks": 0, "generation": 0, "trusted": True}
+    for s in (first, second):
+        finish(r, s)
+    after = r.snapshot()["workers"][0]["shadow"]
+    assert [v["indexed_blocks"] for v in after.values()] == [0, 0, 0]
+
+
+def test_each_view_releases_by_its_own_idea_of_the_process() -> None:
+    """Only a view with a feed hears about a restart. The other one must still
+    let go of prompts recorded before and after it."""
+    ix = letters_index()
+    r = shadowed(ix)
+    old = pick(r, "pppp")
+    ix.restarted("a")
+    new = pick(r, "pppp")
+    assert (old.worker.id, new.worker.id, old.generation, new.generation) == ("a", "a", 0, 1)
+    for s in (old, new):
+        finish(r, s)
+    assert [v["indexed_blocks"] for v in r.snapshot()["workers"][0]["shadow"].values()] == [0, 0, 0]
+
+
+@pytest.mark.parametrize("broken", ["match", "record", "release"])
+def test_a_shadow_view_that_fails_is_switched_off_and_costs_nothing(caplog, broken: str) -> None:
+    r = shadowed(letters_index())
+
+    def fail(*args: object) -> None:
+        raise RuntimeError("secret prompt")
+
+    setattr(r.shadows[0], broken, fail)
+    s = pick(r, "pppp")
+    finish(r, s)
+    assert s.worker.id == "a" and r.registry.states[0].in_flight == 0
+    assert r.snapshot()["shadows"] == ["events/none", "none/in-flight"]
+    [record] = [x for x in caplog.records if x.name == "gateway.router"]
+    assert record.fields == {"view": "events/in-flight", "error": "RuntimeError"}  # type: ignore[attr-defined]
+
+
+def test_shadow_views_work_without_a_routing_view() -> None:
+    ix = letters_index()
+    reg = Registry([Worker("a", httpx.URL("http://a"))])
+    reg.record_probe("a", True, "test")
+    r = Router(reg, "least-request", shadows=[CacheView(["a"], "in-flight", feed=ix)])
+    s = pick(r, "pppp")
+    assert s.prompt_bytes is None and s.shadow == {"events/in-flight": {"matched_bytes": 0, "worker": "a"}}
+    finish(r, s)
+    assert r.snapshot()["workers"][0]["shadow"]["events/in-flight"]["indexed_blocks"] == 0
+
+
+def test_views_must_share_one_feed() -> None:
+    reg = Registry([Worker("a", httpx.URL("http://a"))])
+    views = [CacheView(["a"], "none", feed=ObservedIndex(["a"], {})) for _ in range(2)]
+    with pytest.raises(ValueError, match="share one feed"):
+        Router(reg, "least-request", shadows=views)
+
+
 # --- tokenizer.json
 
 

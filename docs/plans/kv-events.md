@@ -1,8 +1,8 @@
 # KV events plan: let the gateway listen to vLLM's cache
 
-Written December 22, 2026. Draft: nothing here is built yet. A throwaway
-prototype of the design matched real vLLM on 295 of 295 requests with ordinary
-text (below).
+Written December 22, 2026. EV-1 to EV-5 are built, off by default. On real vLLM,
+the gateway's own listener and index matched `cached_tokens` on 270 of 270
+requests with ordinary text, one at a time (`benchmarks/vllm_index_check.py`).
 
 **Goal.** Add the missing half of the KV indexer, so that V0, V2 and V3 are
 three settings of one gateway.
@@ -100,14 +100,14 @@ its batches from 0 and keeps the last ones for replay.
 
 | Situation | Rule |
 | --- | --- |
-| Starting | Subscribe first, then ask for a replay. Live batches wait in the socket, which gets no queue limit. A batch that arrives twice is ignored by its number |
+| Starting | Subscribe first, then ask for a replay. Live batches wait in the sockets, where vLLM keeps up to 100,000. A batch that arrives twice is ignored by its number |
 | A number is skipped | Ask for a replay **from the last batch we have, that one included** |
 | The first batch replayed is not the one we have | A different engine process: start a new **generation** and replay from 0 |
 | An old number arrives with a newer timestamp, or the right number with an older one | Batches of two processes. Ask for a replay to see which one is there |
 | The replay starts too late to fill the gap | Clear the tree, mark it incomplete, continue from there |
 | No batch for 1 second | Ask again. This finds a lost last batch and an idle engine that restarted |
 | No answer for 5 seconds | Keep the tree but report nothing cached, until it answers |
-| A long replay | Pause every 32 batches, so streams keep moving |
+| A long replay | Pause every 8 batches, so streams keep moving |
 
 While a gap or a restart is being checked, the worker gets no credit from the
 feed. Guesses about running requests still count.
@@ -125,6 +125,22 @@ will also keep the first 128 KiB when a feed is on. `pick()` takes them out agai
 before the prompt goes into the request's `Selection`, so prompt text does not
 stay in memory for the length of a stream. `Selection` also carries the
 generation. The policies don't change.
+
+## What building it changed
+
+Three hostile reviews and the tests changed the design in these places:
+
+- **Announced again is not cached twice.** Any client can make vLLM announce the
+  blocks its request reuses. Counting those as copies kept evicted blocks for
+  good, so an event that starts at the first block of a prompt never counts one.
+- **A match has a work limit.** A prompt built for it kept the event loop busy for
+  14 to 28 ms at our cache size.
+- **A match can be too long.** The plan first said it never is (see Known limits).
+- **The right number is not enough.** A waiting batch of the old process can have
+  just the number we expect, and after an unanswered question the first number we
+  hear proves nothing. Both now ask for a replay.
+- **No receive limit is needed.** vLLM's side keeps what a slow listener has not
+  read yet.
 
 ## What I tested first
 
@@ -225,42 +241,42 @@ with them. EV-3 does not depend on the gate, so it can fill the wait.
 
 ### EV-1: The event index
 
-- [ ] `ObservedIndex` with `store`, `remove`, `clear` and `match`. Pure: no
+- [x] `ObservedIndex` with `store`, `remove`, `clear` and `match`. Pure: no
       sockets, no new package.
-- [ ] `CacheView` takes an optional feed and returns `max(told, assumed)`.
-- [ ] The token table, read from a `tokenizer.json`. A tokenizer that does not
+- [x] `CacheView` takes an optional feed and returns `max(told, assumed)`.
+- [x] The token table, read from a `tokenizer.json`. A tokenizer that does not
       work on bytes is refused at startup.
-- [ ] `Prompt` carries its text when a feed is on, and `Selection` never does.
-- [ ] Generations: a new one clears the worker's tree and in-flight guesses, and a
+- [x] `Prompt` carries its text when a feed is on, and `Selection` never does.
+- [x] Generations: a new one clears the worker's tree and in-flight guesses, and a
       release from an older one changes nothing.
-- [ ] **Unit:** random stores and removes against a brute-force model, with
+- [x] **Unit:** random stores and removes against a brute-force model, with
       duplicate copies, two tokenizations of one text, and a parent removed
       before its child. Removing everything leaves the index empty.
-- [ ] **No change:** without a feed, decisions match SW-0's on random traffic.
-- [ ] **Perf:** match and apply stay at the times above, on the real code.
-- [ ] **Real vLLM:** the comparison above, repeated with the real code. It becomes
+- [x] **No change:** without a feed, decisions match SW-0's on random traffic.
+- [x] **Perf:** match and apply stay at the times above, on the real code.
+- [x] **Real vLLM:** the comparison above, repeated with the real code. It becomes
       a script in `benchmarks/`, outside `make test`, since CI has no vLLM.
 
 **Read closely:** all of `observed.py`. A bug here looks like a good cache.
 
 ### EV-2: Read vLLM's format
 
-- [ ] ADR 0008: why the gateway may read engine events, and the two packages.
-- [ ] A decoder from raw frames to store, remove and clear. Unknown fields are
+- [x] ADR 0008: why the gateway may read engine events, and the two packages.
+- [x] A decoder from raw frames to store, remove and clear. Unknown fields are
       ignored, because vLLM adds some with each version.
-- [ ] A source that reads recorded frames from a file. The offline replay in the
+- [x] A source that reads recorded frames from a file. The offline replay in the
       other plan uses it, so it runs the gateway's own code.
-- [ ] **Unit:** a gateway with events off imports neither package. With events on
+- [x] **Unit:** a gateway with events off imports neither package. With events on
       and a package missing, startup says which one and how to install it.
 
 ### EV-3: The mock publishes events
 
-- [ ] `mockworker --kv-events ADDRESS --kv-events-replay ADDRESS` sends the same
+- [x] `mockworker --kv-events ADDRESS --kv-events-replay ADDRESS` sends the same
       frames as vLLM, when a prompt's prefill ends.
-- [ ] The mock has no tokenizer, so each token ID is one byte, with a matching
+- [x] The mock has no tokenizer, so each token ID is one byte, with a matching
       256-entry `tokenizer.json`. The gateway needs no special case.
-- [ ] Switches to lose, delay and repeat batches.
-- [ ] **Unit:** rebuilding the cache from the events gives the mock's real cache,
+- [x] Switches to lose, delay and repeat batches.
+- [x] **Unit:** rebuilding the cache from the events gives the mock's real cache,
       including after a cancelled request and a reset.
 
 ### EV-4: Listen, but only log
@@ -268,37 +284,39 @@ with them. EV-3 does not depend on the gate, so it can fill the wait.
 V0 routes. V2 and V3 run beside it and log what they would have matched, so a
 mistake cannot affect traffic.
 
-- [ ] The listener, with every rule in the table above.
-- [ ] `--worker-events ID=ADDRESS,REPLAY` for each worker, and `--index-tokenizer
+- [x] The listener, with every rule in the table above.
+- [x] `--worker-events ID=ADDRESS,REPLAY` for each worker, and `--index-tokenizer
       PATH`. Startup refuses a worker without an address and a missing file.
-- [ ] `--index-shadow events/in-flight`, repeatable. All views share the trees,
+- [x] `--index-shadow events/in-flight`, repeatable. All views share the trees,
       and each keeps its own guesses.
-- [ ] If the listener fails, it logs, reports nothing cached for that worker and
+- [x] If the listener fails, it logs, reports nothing cached for that worker and
       starts again. It never leaves an old index in use.
-- [ ] **E2E:** one test per row of the listener table, over real sockets. Each
+- [x] **E2E:** one test per row of the listener table, over real sockets. Each
       ends with the index equal to the mock's cache.
-- [ ] **E2E, late release:** hold a request while its worker is replaced. When it
+- [x] **E2E, late release:** hold a request while its worker is replaced. When it
       ends, the new request's guess is still there.
-- [ ] **Live:** a new `verify` feature file. `/debug/workers` shows blocks,
+- [x] **Live:** a new `verify` feature file. `/debug/workers` shows blocks,
       `complete`, the generation, the last number, and the age of the last event.
-- [ ] **Perf:** routing p99 under 1 ms with 32 KB prompts and all three views on.
+- [x] **Perf:** routing p99 under 1 ms with 32 KB prompts and all three views on.
       If it goes over, stop hashing prompts twice.
 
 ### EV-5: Route on events
 
 Only after EV-4's recovery tests pass.
 
-- [ ] `--index-feed events` makes the routing view use the feed.
-- [ ] Startup refuses `events` with `lru`. A guess that outlives its request would
+- [x] `--index-feed events` makes the routing view use the feed. `in-flight` is then
+      the default speculation.
+- [x] Startup refuses `events` with `lru`. A guess that outlives its request would
       hide the evictions vLLM reports.
-- [ ] **E2E:** a burst on a new prefix splits under V2 and stays together under
+- [x] **E2E:** a burst on a new prefix splits under V2 and stays together under
       V3. After an eviction, V0 still follows the prefix, and V2 and V3 don't.
-- [ ] **Simulator:** event delay, bursts, the restart and unreadable traffic move
-      into `cache_sim.py`. It reproduces the other plan's tables, and V3 is within
-      0.5 points of V0's hits on P2, P3 and B8.
-- [ ] The job script starts vLLM with events on, a 100,000-batch buffer, and
-      socket files in a private `/tmp` directory. Socket paths are limited to
-      about 100 characters, so they cannot go in the run directory.
+- [x] **Simulator:** event delay, bursts, the restart and unreadable traffic move
+      into `cache_sim.py` (`cache_sim indexes`). It reproduces the other plan's
+      tables, and V3 has the same hits as V0 on P2, P3 and B8.
+- [x] Helpers in `common.sh` for a job script that starts vLLM with events on, a
+      100,000-batch buffer, and socket files in a private `/tmp` directory. Socket
+      paths are limited to about 100 characters, so they cannot go in the run
+      directory. The job script itself comes with GPU-6.
 
 **The default stays V0.** Changing it is IX-4 in the other plan, after the
 measurements.

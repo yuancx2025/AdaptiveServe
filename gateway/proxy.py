@@ -66,6 +66,9 @@ class Selection:
     # worker, released from here so exactly that much is freed.
     work: Work | None = None
     score: Score | None = None  # set by cost-aware routing: the winner's score
+    # Set by a picker with shadow views: for each, what it said the worker had
+    # of the prompt, and which worker the policy would have chosen with it.
+    shadow: dict[str, dict[str, Any]] | None = None
     # Set by a picker with a prefix index, which gets it back on release.
     # Never log it: its block keys are derived from the prompt's text. The
     # text itself is left out, or it would stay in memory as long as the stream.
@@ -490,7 +493,7 @@ class Proxy:
         if rs.worker is not None:
             fields["worker"] = rs.worker.id
         if rs.selection is not None:
-            for name in ("in_flight_at_selection", "prompt_bytes", "prefix_matched_bytes", "route_reason"):
+            for name in ("in_flight_at_selection", "prompt_bytes", "prefix_matched_bytes", "route_reason", "shadow"):
                 if (value := getattr(rs.selection, name)) is not None:
                     fields[name] = value
             if (work := rs.selection.work) is not None:

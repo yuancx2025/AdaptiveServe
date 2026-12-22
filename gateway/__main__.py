@@ -12,6 +12,13 @@ The same, following each worker's prefix cache (192,000 tokens of KV cache):
 
 Weighing the cache against each worker's queued work instead of a fixed gap:
   python -m gateway --policy cost-aware --prefix-index-bytes 768000 --cost-bytes-per-token 7.25 --worker ...
+
+Following the cache events vLLM publishes instead of guessing from the prompts sent:
+  python -m gateway --policy cost-aware --index-feed events --index-tokenizer tokenizer.json \\
+      --worker a=http://127.0.0.1:8001 --worker-events a=ipc:///tmp/a.pub,ipc:///tmp/a.rep
+
+Still guessing, but logging what the events would have changed:
+  python -m gateway --policy cost-aware --prefix-index-bytes 768000 --index-shadow events/in-flight ...
 """
 
 from __future__ import annotations
@@ -20,6 +27,7 @@ import argparse
 import logging
 import math
 import re
+from typing import TYPE_CHECKING
 
 import httpx
 import uvicorn
@@ -29,11 +37,17 @@ from gateway.cacheview import SPECULATIONS, CacheView
 from gateway.cli import configure_logging, parse_duration, split_listen
 from gateway.cost import CostModel
 from gateway.health import HealthMonitor
+from gateway.observed import ObservedIndex, load_token_bytes
 from gateway.proxy import Config, Picker, Proxy, StaticPicker, Worker
 from gateway.registry import Registry
 from gateway.router import NEEDS_INDEX, POLICIES, Affinity, Router
 
+if TYPE_CHECKING:
+    from gateway.kvevents import EventFeed
+
 DEFAULT_UPSTREAM = "http://127.0.0.1:8000"
+FEEDS = ("none", "events")
+MAX_SOCKET_PATH = 103  # what macOS allows; Linux allows 107
 
 
 def parse_worker_id(value: str) -> str:
@@ -75,6 +89,82 @@ def parse_worker(text: str) -> Worker:
     return Worker(parse_worker_id(worker_id), parse_base_url(url))
 
 
+def parse_view(text: str) -> tuple[str, str]:
+    feed, _, speculation = text.partition("/")
+    if feed not in FEEDS or speculation not in SPECULATIONS:
+        raise argparse.ArgumentTypeError(
+            f"expected FEED/SPECULATION, from {'|'.join(FEEDS)} and {'|'.join(SPECULATIONS)}, e.g. events/in-flight"
+        )
+    return feed, speculation
+
+
+def parse_events(text: str) -> tuple[str, tuple[str, str]]:
+    worker_id, _, addresses = text.partition("=")
+    events, _, replay = addresses.partition(",")
+    for address in (events, replay):
+        if not re.fullmatch(r"(ipc://.+|tcp://[^*]+:\d+)", address):
+            raise argparse.ArgumentTypeError(
+                "expected ID=EVENTS,REPLAY with two addresses to connect to, ipc://PATH or tcp://HOST:PORT"
+            )
+        if address.startswith("ipc://") and len(address.removeprefix("ipc://").encode()) > MAX_SOCKET_PATH:
+            raise argparse.ArgumentTypeError(f"socket paths can have at most {MAX_SOCKET_PATH} bytes")
+    return parse_worker_id(worker_id), (events, replay)
+
+
+def build_index(
+    ap: argparse.ArgumentParser, args: argparse.Namespace
+) -> tuple[CacheView | None, list[CacheView], EventFeed | None]:
+    """The routing view, the shadow views and what feeds them, or an error
+    that names the flags. Raises ValueError for a bad size or tokenizer."""
+    ids = [w.id for w in args.worker]
+    for flag, given in (
+        ("--prefix-index-bytes", args.prefix_index_bytes),
+        ("--index-feed", args.index_feed != "none"),
+        ("--index-speculation", args.index_speculation),
+        ("--index-shadow", args.index_shadow),
+        ("--worker-events", args.worker_events),
+    ):
+        if given and not ids:
+            ap.error(f"{flag} needs --worker")
+
+    speculation = args.index_speculation
+    if speculation is None and args.index_feed != "none":
+        speculation = "in-flight"
+    elif speculation is None and args.prefix_index_bytes:
+        speculation = "lru"
+    views = [*([] if speculation is None else [(args.index_feed, speculation)]), *args.index_shadow]
+    if any(s == "lru" for _, s in views) and not args.prefix_index_bytes:
+        flag = "--index-speculation lru" if speculation == "lru" else "--index-shadow none/lru"
+        ap.error(f"{flag} needs --prefix-index-bytes")
+    if args.prefix_index_bytes and not any(s == "lru" for _, s in views):
+        ap.error(f"--prefix-index-bytes has no effect with --index-speculation {speculation}")
+    if args.policy in NEEDS_INDEX and speculation is None:
+        ap.error(
+            f"--policy {args.policy} needs --prefix-index-bytes (a replica's KV cache size in tokens, times 4)"
+            ", --index-speculation or --index-feed"
+        )
+    if len(set(args.index_shadow)) < len(args.index_shadow):
+        ap.error("the same --index-shadow is given twice")
+
+    feed, observed, endpoints = None, None, dict(args.worker_events)
+    if any(f == "events" for f, _ in views):
+        if sorted(i for i, _ in args.worker_events) != sorted(ids):
+            ap.error("cache events need exactly one --worker-events for each --worker")
+        if args.index_tokenizer is None:
+            ap.error("cache events need --index-tokenizer (the model's tokenizer.json)")
+        try:
+            from gateway.kvevents import Endpoint, EventFeed
+        except ImportError as e:
+            ap.error(f"cache events need the package {e.name}, which is not installed (uv sync --group events)")
+        observed = ObservedIndex(ids, load_token_bytes(args.index_tokenizer))
+        feed = EventFeed(observed, {i: Endpoint(*addresses) for i, addresses in endpoints.items()})
+    elif endpoints or args.index_tokenizer is not None:
+        ap.error("--worker-events and --index-tokenizer have no effect without a view that uses events")
+
+    built = [CacheView(ids, s, args.prefix_index_bytes, observed if f == "events" else None) for f, s in views]
+    return (None, built, feed) if speculation is None else (built[0], built[1:], feed)
+
+
 def main() -> None:
     cfg = Config()
     ap = argparse.ArgumentParser(
@@ -108,10 +198,41 @@ def main() -> None:
         "its KV cache size in tokens, times about 4 (0 = off; prefix policies need it)",
     )
     ap.add_argument(
+        "--index-feed",
+        choices=FEEDS,
+        default="none",
+        help="what a --worker's engine tells about its cache: nothing, or the events vLLM publishes\n"
+        "(see --worker-events)",
+    )
+    ap.add_argument(
         "--index-speculation",
         choices=list(SPECULATIONS),
         help="how long a prompt sent to a --worker is assumed to be cached there: not at all, until its\n"
-        "request ends, or until it would no longer fit (lru, the default with --prefix-index-bytes)",
+        "request ends (the default with --index-feed events), or until it would no longer fit\n"
+        "(lru, the default with --prefix-index-bytes; not possible with events)",
+    )
+    ap.add_argument(
+        "--index-shadow",
+        type=parse_view,
+        action="append",
+        default=[],
+        metavar="FEED/SPECULATION",
+        help="also log what this index would have said for each request, without routing on it (repeatable).\n"
+        "FEED is events (what vLLM reports, see --worker-events) or none; SPECULATION is as above",
+    )
+    ap.add_argument(
+        "--worker-events",
+        type=parse_events,
+        action="append",
+        default=[],
+        metavar="ID=EVENTS,REPLAY",
+        help="where a --worker publishes its cache events: vLLM's --kv-events-config endpoint and\n"
+        "replay_endpoint, as ipc://PATH or tcp://HOST:PORT (repeat for each worker)",
+    )
+    ap.add_argument(
+        "--index-tokenizer",
+        metavar="PATH",
+        help="the model's tokenizer.json, to turn the token IDs in cache events into text",
     )
     affinity = Affinity()
     ap.add_argument(
@@ -185,20 +306,10 @@ def main() -> None:
         ap.error("use either --upstream or --worker, not both")
     if args.health_interval <= 0 or args.health_timeout <= 0:
         ap.error("--health-interval and --health-timeout must be positive")
-    if args.prefix_index_bytes and not args.worker:
-        ap.error("--prefix-index-bytes needs --worker")
-    if args.index_speculation and not args.worker:
-        ap.error("--index-speculation needs --worker")
-    speculation = args.index_speculation or ("lru" if args.prefix_index_bytes else None)
-    if speculation == "lru" and not args.prefix_index_bytes:
-        ap.error("--index-speculation lru needs --prefix-index-bytes")
-    if speculation != "lru" and args.prefix_index_bytes:
-        ap.error(f"--prefix-index-bytes has no effect with --index-speculation {speculation}")
-    if args.policy in NEEDS_INDEX and speculation is None:
-        ap.error(
-            f"--policy {args.policy} needs --prefix-index-bytes (a replica's KV cache size in tokens, times 4)"
-            " or --index-speculation"
-        )
+    try:
+        index, shadows, feed = build_index(ap, args)
+    except ValueError as e:
+        ap.error(str(e))
 
     router: Router | None = None
     monitor: HealthMonitor | None = None
@@ -206,9 +317,6 @@ def main() -> None:
     if args.worker:
         try:
             registry = Registry(args.worker, fail_threshold=args.health_fail_threshold)
-            index = None
-            if speculation is not None:
-                index = CacheView([w.id for w in args.worker], speculation, args.prefix_index_bytes)
             affinity = Affinity(args.affinity_load_gap, args.affinity_min_match_bytes)
             cost = CostModel(
                 prefill_ms_per_token=args.cost_prefill_ms_per_token,
@@ -217,7 +325,7 @@ def main() -> None:
                 bytes_per_token=args.cost_bytes_per_token,
                 default_output_tokens=args.cost_default_output_tokens,
             )
-            router = Router(registry, args.policy, index, affinity, cost)
+            router = Router(registry, args.policy, index, affinity, cost, shadows)
         except ValueError as e:
             ap.error(str(e))
         monitor = HealthMonitor(registry, interval=args.health_interval, timeout=args.health_timeout)
@@ -244,7 +352,7 @@ def main() -> None:
     # never add `workers=`. uvicorn has no whole-response write timeout, which
     # is what long streams need (docs/decisions/0003).
     uvicorn.run(
-        build_app(proxy, router, monitor),
+        build_app(proxy, router, monitor, feed),
         host=host,
         port=port,
         log_config=None,  # keep our JSON logging

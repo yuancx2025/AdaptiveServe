@@ -49,6 +49,7 @@ class CacheView:
             raise ValueError("speculation lru cannot be combined with a feed")
         else:
             self._assumed = PrefixIndex(ids, capacity_bytes)
+        self.name = f"{'none' if feed is None else 'events'}/{speculation}"  # as --index-shadow spells it
         self._prompt_bytes = dict.fromkeys(ids, 0)
         self._matched_bytes = dict.fromkeys(ids, 0)
 

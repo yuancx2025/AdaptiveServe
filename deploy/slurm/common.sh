@@ -22,6 +22,7 @@ setup_env() {
 
 BG_PIDS=()
 REPLICA_PGIDS=()
+EVENTS_DIR=""
 
 cleanup() {
   for pid in "${BG_PIDS[@]:-}"; do
@@ -33,6 +34,7 @@ cleanup() {
     [[ -n "$pid" ]] && kill -- -"$pid" 2>/dev/null || true
   done
   wait 2>/dev/null || true
+  [[ -z $EVENTS_DIR ]] || rm -rf -- "$EVENTS_DIR"
   if [[ -n "${CUDA_VISIBLE_DEVICES:-}" && -n "$(gpu_apps "$CUDA_VISIBLE_DEVICES" 2>/dev/null)" ]]; then
     echo "warning: compute processes are still on the job's GPUs:" >&2
     gpu_apps "$CUDA_VISIBLE_DEVICES" >&2 || true
@@ -184,6 +186,32 @@ gpu_apps() {
   local args=(--query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader,nounits)
   if [[ -n ${1:-} ]]; then args+=(-i "$1"); fi
   nvidia-smi "${args[@]}"
+}
+
+# events_dir: sets EVENTS_DIR, a new directory for the sockets on which the
+# replicas publish their cache events. mktemp makes it private to this user,
+# because the events contain prompts. It is not in RUN_DIR, because the path of
+# a socket can have only about 100 bytes. cleanup removes it.
+events_dir() {
+  EVENTS_DIR=$(mktemp -d /tmp/kv.XXXXXXXX)
+}
+
+# kv_events_config REPLICA: the value of vLLM's --kv-events-config. The buffer
+# is ten times vLLM's default. A gateway that restarts can only learn about
+# blocks whose events are still in it, and the most used prefixes are the
+# oldest. It takes about 90 to 150 MB of memory per replica.
+#   start_vllm "$PORT_A" a.log "$GPU_A" --kv-events-config "$(kv_events_config replica-a)"
+kv_events_config() {
+  local socket="ipc://${EVENTS_DIR:?call events_dir first}/$1"
+  printf '{"enable_kv_cache_events": true, "publisher": "zmq", "endpoint": "%s.pub", "replay_endpoint": "%s.rep", "buffer_steps": 100000}' \
+    "$socket" "$socket"
+}
+
+# worker_events REPLICA: the same two addresses for the gateway.
+#   start_gateway ... --index-feed events --worker-events "$(worker_events replica-a)"
+worker_events() {
+  local socket="ipc://${EVENTS_DIR:?call events_dir first}/$1"
+  echo "$1=$socket.pub,$socket.rep"
 }
 
 # job_ports: sets GW_PORT, PORT_A and PORT_B from the Slurm job ID. Every job

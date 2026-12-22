@@ -1,8 +1,10 @@
-"""Reads the KV-cache events vLLM publishes into a gateway.observed index.
+"""Keeps a gateway.observed index up to date from the KV-cache events vLLM publishes.
 
 vLLM sends a numbered batch at the end of each engine step that stored or
 evicted blocks (vllm/distributed/kv_events.py, read at v0.34.0). A batch is a
 msgpack array: a timestamp, then a list of events, each a map with a "type".
+Live batches come from a PUB socket, which drops what it cannot deliver. A
+second socket replays the batches vLLM still holds, from any number on.
 
 The payloads hold token IDs, which are the text of prompts. Never log them, and
 keep recorded frames in runs/.
@@ -14,14 +16,19 @@ events are in use.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
-from collections.abc import Callable, Iterable, Iterator
+import logging
+import time
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import msgspec
+import zmq
+import zmq.asyncio
 
 from gateway.observed import ObservedIndex
 
@@ -131,13 +138,17 @@ class Frame:
     payload: bytes = field(repr=False)
 
 
+def frame_line(frame: Frame) -> str:
+    """As a line of JSON."""
+    payload = base64.b64encode(frame.payload).decode()
+    row = {"worker": frame.worker, "seq": frame.seq, "received_at": frame.received_at, "payload": payload}
+    return json.dumps(row) + "\n"
+
+
 def write_frames(path: str | Path, frames: Iterable[Frame]) -> None:
-    """Appends to a file of JSON lines."""
+    """Appends to a file."""
     with open(path, "a") as f:
-        for frame in frames:
-            payload = base64.b64encode(frame.payload).decode()
-            row = {"worker": frame.worker, "seq": frame.seq, "received_at": frame.received_at, "payload": payload}
-            f.write(json.dumps(row) + "\n")
+        f.writelines(map(frame_line, frames))
 
 
 def read_frames(path: str | Path) -> Iterator[Frame]:
@@ -145,3 +156,218 @@ def read_frames(path: str | Path) -> Iterator[Frame]:
         for line in f:
             row = json.loads(line)
             yield Frame(row["worker"], row["seq"], row["received_at"], base64.b64decode(row["payload"]))
+
+
+# --- Listening
+
+# A replay can hold thousands of batches, and receiving one that is already
+# there does not suspend. So every loop here gives the event loop back this often.
+_YIELD_EVERY_BATCHES = 8
+_END_OF_REPLAY = -1
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    """Where one worker's engine publishes: its two ZeroMQ addresses."""
+
+    events: str
+    replay: str
+
+
+@dataclass(frozen=True)
+class Timing:
+    """In seconds."""
+
+    quiet: float = 1.0  # without a batch, ask whether we missed the last one
+    answer: float = 2.0  # how long to wait for each part of a replay
+    silence: float = 5.0  # without a word from the engine, stop believing what it said before
+    retry: float = 1.0  # after a listener failed
+    startup: float = 5.0  # how long start() waits for the first replays
+
+
+class EventFeed:
+    """Listens to every worker. Call start() before serving traffic and
+    aclose() at shutdown."""
+
+    def __init__(
+        self,
+        index: ObservedIndex,
+        endpoints: Mapping[str, Endpoint],
+        timing: Timing = Timing(),
+        log: logging.Logger | None = None,
+        tap: Callable[[Frame], None] | None = None,
+    ) -> None:
+        """tap gets every batch that is applied, once and in order."""
+        self.index = index
+        self.timing = timing
+        self.log = log or logging.getLogger("gateway.kvevents")
+        self.tap = tap
+        self._endpoints = dict(endpoints)
+        self._context: zmq.asyncio.Context | None = None
+        self._tasks: list[asyncio.Task[None]] = []
+
+    async def start(self) -> None:
+        """Returns once every worker's tree is complete, or after
+        timing.startup. A worker that takes longer counts as empty until then."""
+        self._context = zmq.asyncio.Context()
+        listeners = [_Listener(self, self._context, i, e) for i, e in self._endpoints.items()]
+        self._tasks = [asyncio.create_task(x.run(), name=f"kv-events-{x.worker_id}") for x in listeners]
+        waiting = [asyncio.create_task(x.caught_up.wait()) for x in listeners]
+        if waiting:
+            _, late = await asyncio.wait(waiting, timeout=self.timing.startup)
+            for task in late:
+                task.cancel()
+
+    async def aclose(self) -> None:
+        for task in self._tasks:
+            task.cancel()
+        if self._tasks:
+            # asyncio.wait, not await: see HealthMonitor.aclose().
+            await asyncio.wait(self._tasks)
+        if self._context is not None:
+            self._context.destroy(linger=0)
+
+
+class _Listener:
+    """Follows one worker's stream.
+
+    The engine numbers its batches from 0. As long as each number follows the
+    last, the tree is what the engine has. Any doubt is settled in one way, by
+    _catch_up(): ask for a replay that starts with the last batch we hold. If
+    that batch comes back as it was, the same process is there and what follows
+    fills the gap. If not, the engine was restarted."""
+
+    def __init__(self, feed: EventFeed, context: zmq.asyncio.Context, worker_id: str, endpoint: Endpoint) -> None:
+        self.worker_id = worker_id
+        self.caught_up = asyncio.Event()
+        self._index, self._timing, self._log, self._tap = feed.index, feed.timing, feed.log, feed.tap
+        self._context, self._endpoint = context, endpoint
+        self._next = 0  # the number of the batch to come
+        self._last: bytes | None = None  # the batch before it, to recognize the process by
+        self._last_at = 0.0  # when the engine published that one
+        self._heard = time.monotonic()
+        self._agreed = False  # the last check was answered
+        self._received = self._replays = 0
+
+    async def run(self) -> None:
+        while True:
+            try:
+                await self._listen()
+            except Exception as e:
+                # An index that is no longer updated is worse than none.
+                self._start_over()
+                # Others (a KeyError, say) can quote a token or a hash.
+                error = str(e) if isinstance(e, NotABatch | zmq.ZMQError | OSError) else type(e).__name__
+                self._log.error("cache event listener failed, starting again", extra=self._about(error=error))
+                await asyncio.sleep(self._timing.retry)
+
+    async def _listen(self) -> None:
+        with self._socket(zmq.SUB) as events:
+            events.subscribe(b"")
+            events.connect(self._endpoint.events)
+            await self._catch_up()
+            while True:
+                try:
+                    async with asyncio.timeout(self._timing.quiet):
+                        _, number, payload = await events.recv_multipart()
+                except TimeoutError:
+                    # Nothing would tell us that the last batch was lost, or
+                    # that an idle engine was restarted.
+                    await self._catch_up()
+                    continue
+                seq, batch = int.from_bytes(number, "big"), read_batch(payload)
+                await self._breathe()
+                newer = batch.published_at >= self._last_at
+                if self._agreed and seq == self._next and newer:
+                    self._apply(seq, payload, batch)
+                elif self._agreed and seq < self._next and batch.published_at <= self._last_at:
+                    pass  # the replay brought it first
+                else:
+                    # We missed some. Or an old number comes with a new time,
+                    # or the right number with an old one: batches of two
+                    # processes, and only the replay can tell which one is there.
+                    self._index.trust(self.worker_id, False)
+                    await self._catch_up()
+
+    async def _catch_up(self) -> None:
+        while not await self._replay():
+            self._index.restarted(self.worker_id)
+            self._start_over()
+            self._log.warning("engine restarted, reading its cache events from the start", extra=self._about())
+
+    async def _replay(self) -> bool:
+        """Applies what we miss. False if another process answered."""
+        self._replays += 1
+        with self._socket(zmq.DEALER) as replay:
+            replay.connect(self._endpoint.replay)
+            await replay.send_multipart((b"", max(self._next - 1, 0).to_bytes(8, "big")))
+            first = True
+            while True:
+                try:
+                    async with asyncio.timeout(self._timing.answer):
+                        _, _, number, payload = await replay.recv_multipart()
+                except TimeoutError:
+                    self._no_answer()
+                    return True
+                self._heard = time.monotonic()
+                seq = int.from_bytes(number, "big", signed=True)
+                await self._breathe()
+                if first:
+                    first = False
+                    if self._last is None:
+                        lost = seq > 0
+                    elif seq == self._next - 1 and payload == self._last:
+                        continue
+                    elif seq >= self._next:
+                        lost = True
+                    else:
+                        return False
+                    if lost:
+                        # The engine no longer holds what came before. Blocks
+                        # it stored then and still has stay unknown to us.
+                        self._start_over()
+                        self._index.note(self.worker_id, complete=False)
+                        self._log.warning("cache events lost, the index is incomplete", extra=self._about(first=seq))
+                    elif self._last is None:
+                        self._index.note(self.worker_id, complete=True)
+                if seq == _END_OF_REPLAY:
+                    self._agreed = True
+                    self._index.trust(self.worker_id, True)
+                    self._index.note(self.worker_id, replays=self._replays)
+                    self.caught_up.set()
+                    return True
+                if seq >= self._next:
+                    self._apply(seq, payload, read_batch(payload))
+
+    def _socket(self, kind: int) -> zmq.asyncio.Socket:
+        socket = self._context.socket(kind)
+        socket.set(zmq.LINGER, 0)  # never wait on close
+        return socket
+
+    def _apply(self, seq: int, payload: bytes, batch: Batch) -> None:
+        batch.apply(self._index, self.worker_id)
+        self._next, self._last, self._last_at = seq + 1, payload, batch.published_at
+        self._heard = time.monotonic()
+        self._index.note(self.worker_id, last_seq=seq, last_event_at=batch.published_at)
+        if self._tap is not None:
+            self._tap(Frame(self.worker_id, seq, time.time(), payload))
+
+    def _start_over(self) -> None:
+        self._agreed = False
+        self._next, self._last, self._last_at = 0, None, 0.0
+        self._index.trust(self.worker_id, False)
+        self._index.clear(self.worker_id)
+
+    def _no_answer(self) -> None:
+        self._agreed = False
+        if time.monotonic() - self._heard > self._timing.silence:
+            self._index.trust(self.worker_id, False)
+
+    async def _breathe(self) -> None:
+        self._received += 1
+        if self._received % _YIELD_EVERY_BATCHES == 0:
+            await asyncio.sleep(0)
+
+    def _about(self, **fields: Any) -> dict[str, Any]:
+        """Log fields. Never a payload."""
+        return {"fields": {"worker": self.worker_id, "generation": self._index.generation(self.worker_id), **fields}}

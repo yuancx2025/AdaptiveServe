@@ -1,0 +1,299 @@
+"""The listener against a scripted engine: cases that a well-behaved one, or the
+mock (tests/e2e/test_cache_events.py), does not produce on demand."""
+
+from __future__ import annotations
+
+import asyncio
+import tempfile
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+
+import httpx
+import msgspec
+import zmq
+import zmq.asyncio
+
+from gateway.app import build_app
+from gateway.kvevents import Endpoint, EventFeed, Frame, Timing
+from gateway.observed import ObservedIndex
+from gateway.proxy import Config, Proxy, StaticPicker, Worker
+from tests.conftest import ChunksPerStep, running
+
+LETTERS = {n: bytes([n]) for n in range(128)}
+CALM = Timing(quiet=30, answer=1, silence=30, retry=0.05, startup=2)  # nothing happens unless a batch causes it
+
+
+def batch(ts: float, *blocks: str) -> bytes:
+    """Stores one-letter blocks, each the start of a prompt."""
+    hashes = [b.encode() for b in blocks]
+    stores = [
+        {"type": "BlockStored", "block_hashes": [h], "parent_block_hash": None, "token_ids": list(h), "block_size": 1}
+        for h in hashes
+    ]
+    return msgspec.msgpack.encode([ts, stores, 0])
+
+
+class ScriptedEngine:
+    """Sends exactly what it is told to, and replays what is in its buffer."""
+
+    def __init__(self, directory: str) -> None:
+        self.endpoint = Endpoint(f"ipc://{directory}/e", f"ipc://{directory}/r")
+        self.buffer: list[tuple[int, bytes]] = []
+        self.asked: list[int] = []
+        self.answers = True
+        self.ready = asyncio.Event()  # clear it to keep a replay waiting
+        self.ready.set()
+
+    async def run(self) -> None:
+        with zmq.asyncio.Context() as context, context.socket(zmq.PUB) as self.live, context.socket(zmq.ROUTER) as r:
+            for socket, address in ((self.live, self.endpoint.events), (r, self.endpoint.replay)):
+                socket.set(zmq.LINGER, 0)
+                socket.set(zmq.SNDHWM, 0)
+                socket.bind(address)
+            while True:
+                client, _, start = await r.recv_multipart()
+                self.asked.append(int.from_bytes(start, "big"))
+                await self.ready.wait()
+                if not self.answers:
+                    continue
+                for seq, payload in self.buffer:
+                    if seq >= self.asked[-1]:
+                        await r.send_multipart((client, b"", b"", seq.to_bytes(8, "big"), payload))
+                await r.send_multipart((client, b"", b"", (-1).to_bytes(8, "big", signed=True), b""))
+
+    async def send(self, seq: int, payload: bytes) -> None:
+        await self.live.send_multipart((b"", seq.to_bytes(8, "big"), payload))
+
+
+@asynccontextmanager
+async def listening(
+    timing: Timing = CALM, tap: Callable[[Frame], None] | None = None, buffer: list[tuple[int, bytes]] | None = None
+) -> AsyncIterator[tuple[ScriptedEngine, ObservedIndex, EventFeed]]:
+    with tempfile.TemporaryDirectory(prefix="kv", dir="/tmp") as directory:
+        engine = ScriptedEngine(directory)
+        engine.buffer = buffer or []
+        task = asyncio.create_task(engine.run())
+        index = ObservedIndex(["a"], LETTERS)
+        feed = EventFeed(index, {"a": engine.endpoint}, timing, tap=tap)
+        try:
+            await feed.start()
+            yield engine, index, feed
+        finally:
+            await feed.aclose()
+            task.cancel()
+            await asyncio.wait([task])
+
+
+async def until(cond: Callable[[], bool], timeout: float = 3.0) -> None:
+    async with asyncio.timeout(timeout):
+        while not cond():
+            await asyncio.sleep(0.005)
+
+
+def blocks(index: ObservedIndex) -> set:
+    return set(index._workers["a"].blocks)
+
+
+def test_batches_in_order_are_applied_without_asking() -> None:
+    async def scenario() -> None:
+        async with listening(buffer=[(0, batch(10, "a"))]) as (engine, index, _):
+            assert blocks(index) == {b"a"} and engine.asked == [0]
+            await engine.send(1, batch(11, "b"))
+            await engine.send(2, batch(12, "c"))
+            await until(lambda: blocks(index) == {b"a", b"b", b"c"})
+            assert engine.asked == [0]
+
+    asyncio.run(scenario())
+
+
+def test_a_batch_that_the_replay_brought_first_is_skipped() -> None:
+    async def scenario() -> None:
+        async with listening(buffer=[(0, batch(10, "a")), (1, batch(11, "b"))]) as (engine, index, _):
+            for seq, payload in engine.buffer:
+                await engine.send(seq, payload)
+            await engine.send(2, batch(12, "c"))
+            await until(lambda: blocks(index) == {b"a", b"b", b"c"})
+            assert engine.asked == [0] and index.generation("a") == 0
+
+    asyncio.run(scenario())
+
+
+def test_the_right_number_with_an_old_time_is_not_taken_for_granted() -> None:
+    """The engine was replaced and the replay of the new one is in. Then comes
+    a batch of the old one that was still waiting in the socket, and its number
+    happens to be the next one."""
+
+    async def scenario() -> None:
+        async with listening(buffer=[(0, batch(50, "a"))]) as (engine, index, _):
+            await engine.send(1, batch(20, "x"))
+            await until(lambda: len(engine.asked) == 2)
+            assert engine.asked == [0, 0], "it asks from the last batch it has"
+            engine.buffer.append((1, batch(51, "b")))
+            await engine.send(*engine.buffer[-1])
+            await until(lambda: blocks(index) == {b"a", b"b"})
+            assert index.generation("a") == 0 and index.snapshot("a")["trusted"]
+
+    asyncio.run(scenario())
+
+
+def test_an_old_number_with_a_new_time_is_another_process() -> None:
+    async def scenario() -> None:
+        async with listening(buffer=[(n, batch(10 + n, "abcd"[n])) for n in range(4)]) as (engine, index, _):
+            engine.buffer = [(n, batch(50 + n, "xyz"[n])) for n in range(3)]
+            await engine.send(*engine.buffer[2])
+            await until(lambda: index.generation("a") == 1 and index.snapshot("a")["trusted"])
+            assert blocks(index) == {b"x", b"y", b"z"}
+
+    asyncio.run(scenario())
+
+
+def test_a_worker_has_nothing_while_its_batches_are_in_doubt() -> None:
+    async def scenario() -> None:
+        async with listening(buffer=[(0, batch(10, "a"))]) as (engine, index, _):
+            engine.answers = False
+            await engine.send(5, batch(15, "f"))
+            await until(lambda: len(engine.asked) == 2)
+            assert not index.snapshot("a")["trusted"] and blocks(index) == {b"a"}
+            engine.answers = True
+            engine.buffer += [(n, batch(10 + n, "abcdef"[n])) for n in range(1, 7 - 1)]
+            await engine.send(5, batch(15, "f"))
+            await until(lambda: index.snapshot("a")["trusted"])
+            assert blocks(index) == {b"a", b"b", b"c", b"d", b"e", b"f"}
+
+    asyncio.run(scenario())
+
+
+def test_after_an_unanswered_question_the_next_number_proves_nothing() -> None:
+    """The engine was replaced while it did not answer, and the first batch we
+    hear from the new one has just the number we expect."""
+
+    async def scenario() -> None:
+        impatient = Timing(quiet=0.1, answer=0.1, silence=30, retry=0.05, startup=2)
+        async with listening(impatient, buffer=[(0, batch(10, "a"))]) as (engine, index, _):
+            engine.answers = False
+            await until(lambda: len(engine.asked) >= 3)
+            engine.buffer = [(0, batch(50, "x")), (1, batch(51, "y"))]
+            engine.answers = True
+            await engine.send(*engine.buffer[1])
+            await until(lambda: index.generation("a") == 1 and index.snapshot("a")["trusted"])
+            assert blocks(index) == {b"x", b"y"}
+
+    asyncio.run(scenario())
+
+
+def test_a_gap_that_cannot_be_filled_voids_what_was_known() -> None:
+    """The lost batches may have evicted it."""
+
+    async def scenario() -> None:
+        async with listening(buffer=[(0, batch(10, "a"))]) as (engine, index, _):
+            engine.buffer = [(7, batch(17, "h")), (8, batch(18, "i"))]
+            await engine.send(*engine.buffer[1])
+            await until(lambda: index.snapshot("a").get("last_seq") == 8 and index.snapshot("a")["trusted"])
+            assert blocks(index) == {b"h", b"i"}
+            assert index.snapshot("a")["complete"] is False and index.generation("a") == 0
+
+    asyncio.run(scenario())
+
+
+def test_live_batches_wait_for_a_slow_replay() -> None:
+    """3,000 of them: more than the 1,000 that one ZeroMQ socket keeps, but the
+    engine's side keeps the rest."""
+
+    async def scenario() -> None:
+        with tempfile.TemporaryDirectory(prefix="kv", dir="/tmp") as directory:
+            engine = ScriptedEngine(directory)
+            engine.ready.clear()
+            task, index = asyncio.create_task(engine.run()), ObservedIndex(["a"], LETTERS)
+            feed = EventFeed(index, {"a": engine.endpoint}, Timing(quiet=30, answer=10, startup=10))
+            start = asyncio.create_task(feed.start())
+            await until(lambda: bool(engine.asked))
+            for n in range(3000):
+                await engine.send(n, batch(10 + n, "a"))
+                await asyncio.sleep(0)
+            await asyncio.sleep(0.3)
+            engine.ready.set()
+            await start
+            await until(lambda: index.snapshot("a").get("last_seq") == 2999)
+            assert engine.asked == [0], "none was missing"
+            await feed.aclose()
+            task.cancel()
+            await asyncio.wait([task])
+
+    asyncio.run(scenario())
+
+
+def test_other_errors_are_named_without_their_text(caplog, monkeypatch) -> None:
+    async def scenario() -> None:
+        async with listening(buffer=[(0, batch(10, "a"))]) as (engine, index, _):
+
+            def fail(*args: object) -> None:
+                raise KeyError("a secret prompt")
+
+            monkeypatch.setattr(index, "store", fail)
+            await engine.send(1, batch(11, "b"))
+            await until(lambda: any("listener failed" in r.getMessage() for r in caplog.records))
+
+    asyncio.run(scenario())
+    assert {r.fields.get("error") for r in caplog.records if "failed" in r.getMessage()} == {"KeyError"}
+
+
+def test_a_batch_it_cannot_read_ends_the_trust_and_is_not_quoted(caplog) -> None:
+    async def scenario() -> None:
+        async with listening(buffer=[(0, batch(10, "a"))]) as (engine, index, _):
+            bad = msgspec.msgpack.encode([11, [{"type": "BlockStored", "token_ids": list(b"secret")}], 0])
+            engine.buffer.append((1, bad))
+            await engine.send(1, bad)
+            await until(lambda: sum("listener failed" in r.getMessage() for r in caplog.records) >= 2)
+            assert not index.snapshot("a")["trusted"]
+            engine.buffer = [(0, batch(10, "a")), (1, batch(11, "b"))]
+            await until(lambda: index.snapshot("a")["trusted"])
+            assert blocks(index) == {b"a", b"b"}, "it starts again by itself"
+
+    asyncio.run(scenario())
+    errors = {str(getattr(r, "fields", {}).get("error")) for r in caplog.records}
+    assert "not a batch of vLLM cache events (_Malformed)" in errors
+    assert not any("115" in e or "secret" in e for e in errors)
+
+
+def test_a_long_replay_lets_other_work_run() -> None:
+    """Counts batches per step of the task instead of milliseconds."""
+
+    async def scenario() -> None:
+        steps = ChunksPerStep()
+        buffer = [(n, batch(10 + n, "a")) for n in range(1000)]
+        async with listening(buffer=buffer, tap=lambda frame: steps.chunk()) as (_, index, _):
+            await until(lambda: index.snapshot("a").get("last_seq") == 999)
+        assert 1 <= steps.longest <= 8
+
+    asyncio.run(scenario())
+
+
+def test_start_does_not_wait_forever_for_an_engine_that_is_not_there() -> None:
+    async def scenario() -> None:
+        index = ObservedIndex(["a"], LETTERS)
+        endpoint = Endpoint("ipc:///tmp/nobody-here.pub", "ipc:///tmp/nobody-here.rep")
+        feed = EventFeed(index, {"a": endpoint}, Timing(answer=0.05, startup=0.2))
+        async with asyncio.timeout(2):
+            await feed.start()
+            assert not index.snapshot("a")["trusted"]
+            await feed.aclose()
+            assert feed._context is not None and feed._context.closed
+            assert all(t.done() for t in feed._tasks)
+
+    asyncio.run(scenario())
+
+
+def test_the_gateway_starts_the_feed_before_serving_and_closes_it() -> None:
+    class Feed:
+        calls: list[str] = []
+
+        async def start(self) -> None:
+            self.calls.append("start")
+
+        async def aclose(self) -> None:
+            self.calls.append("aclose")
+
+    app = build_app(Proxy(Config(), StaticPicker(Worker("w", httpx.URL("http://127.0.0.1:1")))), feed=Feed())
+    with running(app):
+        assert Feed.calls == ["start"]
+    assert Feed.calls == ["start", "aclose"]

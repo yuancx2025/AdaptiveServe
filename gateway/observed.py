@@ -56,6 +56,7 @@ class _Worker:
     children: dict[EngineHash | None, dict[int, dict[bytes, dict[EngineHash, None]]]] = field(default_factory=dict)
     generation: int = 0
     trusted: bool = False
+    notes: dict[str, Any] = field(default_factory=dict)
 
 
 class ObservedIndex:
@@ -179,9 +180,18 @@ class ObservedIndex:
         are, and whenever that is in doubt, match() answers 0."""
         self._workers[worker_id].trusted = trusted
 
+    def note(self, worker_id: str, **notes: Any) -> None:
+        """What whoever feeds this index wants /debug/workers to show."""
+        self._workers[worker_id].notes.update(notes)
+
     def snapshot(self, worker_id: str) -> dict[str, Any]:
         worker = self._workers[worker_id]
-        return {"blocks": len(worker.blocks), "generation": worker.generation, "trusted": worker.trusted}
+        return {
+            "blocks": len(worker.blocks),
+            "generation": worker.generation,
+            "trusted": worker.trusted,
+            **worker.notes,
+        }
 
 
 def _byte_level_alphabet() -> dict[str, int]:
