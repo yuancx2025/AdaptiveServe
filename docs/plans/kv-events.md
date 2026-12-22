@@ -73,12 +73,15 @@ children: dict[EngineHash | None, dict[int, dict[bytes, list[EngineHash]]]]
 
 - **Store.** Turn the block's token IDs into bytes and add an edge from its
   parent. If the hash is already there, count one more copy, because vLLM can
-  cache a block twice and evicts each copy separately.
+  cache a block twice and evicts each copy separately. The exception is an event
+  that starts at the first block of a prompt: any client can make vLLM announce
+  reused blocks again, and those are no copies.
 - **Remove.** Count one copy less. At zero, drop the block. Its children stay,
   out of reach, until their parent is stored again. A block that arrives before
   its parent waits the same way.
 - **Match.** Start at the root with the prompt's bytes. For each length stored
-  there, hash that many bytes and follow the edge.
+  there, hash that many bytes and follow the edge. Stop before the last token,
+  which an engine always computes, and after a fixed amount of work.
 
 The gateway still never tokenizes and never computes a vLLM hash. The bytes of
 each token come from the model's `tokenizer.json`, read once at startup (0.16 s
@@ -86,7 +89,9 @@ for Qwen3).
 
 Left out, because a false match costs more than a missed one: blocks with
 `extra_keys` (LoRA, `cache_salt`, images) or `lookahead_token_ids`, blocks with a
-token that has no bytes, and blocks outside GPU memory.
+token that has no bytes, and blocks outside GPU memory. Requests that vLLM does
+not look up by their text match nothing: with a cache salt, log-probabilities of
+the prompt, or a truncated prompt.
 
 ### The listener: `gateway/kvevents.py`
 
@@ -98,7 +103,7 @@ its batches from 0 and keeps the last ones for replay.
 | Starting | Subscribe first, then ask for a replay. Live batches wait in the socket, which gets no queue limit. A batch that arrives twice is ignored by its number |
 | A number is skipped | Ask for a replay **from the last batch we have, that one included** |
 | The first batch replayed is not the one we have | A different engine process: start a new **generation** and replay from 0 |
-| An old number arrives with a newer timestamp | Same: a restarted engine |
+| An old number arrives with a newer timestamp, or the right number with an older one | Batches of two processes. Ask for a replay to see which one is there |
 | The replay starts too late to fill the gap | Clear the tree, mark it incomplete, continue from there |
 | No batch for 1 second | Ask again. This finds a lost last batch and an idle engine that restarted |
 | No answer for 5 seconds | Keep the tree but report nothing cached, until it answers |
@@ -182,10 +187,20 @@ Three first ideas failed, and the design above avoids them:
     with an incomplete worker is not valid.
 - **Chat requests still match nothing.** The gateway cannot read them, as today.
   Their blocks do appear in the index, so evictions they cause are seen.
+- **A match can be too long, nearly always by one block.** The engine compares
+  tokens, and the same text can become other tokens in a new prompt. A cached
+  block ends with "cat", and the new prompt says "category". With ordinary text
+  this hit 0.1 to 3% of matching requests in a review. It can be more than a
+  block when a prompt repeats text the model generated in unusual tokens, which
+  a model with random weights does all the time.
 - **Some text matches too short.** Qwen3 rewrites characters typed as a letter
-  plus an accent before it tokenizes, so the bytes no longer agree. That is a
-  missed match, never a false one. A tokenizer that adds a start token, as
-  Llama's does, would match nothing and needs one more rule.
+  plus an accent before it tokenizes, so the bytes no longer agree. A tokenizer
+  that adds a start token, as Llama's does, is refused at startup.
+- **LoRA requests match the base model's blocks,** because the gateway does not
+  know which model names are adapters. We use none.
+- **Very large caches cost pauses.** At 100,000 blocks per worker, Python's
+  garbage collector stops the event loop for about 20 ms now and then. At our
+  3,000 it is under 2 ms.
 - **A cache reset on an idle engine is invisible** until its next request. The job
   sends each replica one request after a reset.
 - **Events are prompt text.** Token IDs can be read back. vLLM's default address

@@ -62,6 +62,7 @@ def test_a_release_without_a_record_changes_nothing() -> None:
     v.release("a", prompt("xyz"))
     v.release("b", prompt("ab"))
     assert matched(v, "ab") == 2
+    assert matched(v, "ab", worker="b") == 0
     v.record("b", prompt("ab"), 0)
     assert matched(v, "ab", worker="b") == 2, "the stray release left no debt behind"
 

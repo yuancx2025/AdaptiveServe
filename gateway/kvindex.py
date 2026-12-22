@@ -22,6 +22,7 @@ import json
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Container, Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
 BLOCK_BYTES = 256  # about 64 tokens of English, which is the vLLM block size in our setup
 # Parsing and hashing run on the event loop, so both are bounded. Larger bodies
@@ -42,6 +43,8 @@ class Prompt:
     # The request's max_tokens if it is an integer of at least 1, else None
     # (unset, or a value the worker will reject or default).
     max_tokens: int | None = None
+    # False if the engine does not look this prompt up by its text alone.
+    by_text: bool = True
     # Its beginning as sent, for an index that matches text (gateway.observed).
     # Empty unless asked for. Never log it.
     text: bytes = field(default=b"", repr=False)
@@ -70,7 +73,18 @@ def read_prompt(path: str, body: bytes, index: bool = True, text: bool = False) 
     for end in range(BLOCK_BYTES, min(len(prompt), MAX_INDEXED_BYTES) + 1 if index else 0, BLOCK_BYTES):
         key = hashlib.blake2b(key + prompt[end - BLOCK_BYTES : end], digest_size=16).digest()
         blocks.append(key)
-    return Prompt(len(prompt), tuple(blocks), max_tokens, prompt[:MAX_INDEXED_BYTES] if text else b"")
+    kept = prompt[:MAX_INDEXED_BYTES] if text else b""
+    return Prompt(len(prompt), tuple(blocks), max_tokens, _looked_up_by_text(request), kept)
+
+
+def _looked_up_by_text(request: dict[str, Any]) -> bool:
+    """Whether vLLM would reuse any cached block with the same text for this
+    request. A cache salt sets it apart, log-probabilities of the prompt need
+    every token computed, and a truncated prompt starts somewhere else. (A LoRA
+    adapter does too, but only the worker knows which model names are one.)"""
+    if any(request.get(k) is not None for k in ("cache_salt", "prompt_logprobs", "truncate_prompt_tokens")):
+        return False
+    return not (request.get("echo") and request.get("logprobs") is not None)
 
 
 def _leading_bytes(prompt: Prompt, cached: Container[bytes]) -> int:

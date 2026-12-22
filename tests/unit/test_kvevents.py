@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from typing import Any
@@ -7,7 +8,7 @@ from typing import Any
 import msgspec
 import pytest
 
-from gateway.kvevents import Frame, apply_batch, published_at, read_batch, read_frames, write_frames
+from gateway.kvevents import Frame, NotABatch, apply_batch, read_batch, read_frames, write_frames
 from gateway.kvindex import Prompt
 from gateway.observed import ObservedIndex
 
@@ -21,7 +22,8 @@ def index() -> ObservedIndex:
 
 
 def matched(ix: ObservedIndex, text: str) -> int:
-    return ix.match("a", Prompt(len(text), text=text.encode()))
+    """For a prompt that goes on after `text`."""
+    return ix.match("a", Prompt(len(text) + 1, text=text.encode()))
 
 
 def stored(text: str, parent: bytes | None = None, size: int = 2, **fields: Any) -> dict[str, Any]:
@@ -55,7 +57,7 @@ def test_a_batch_is_applied_in_order() -> None:
     assert (matched(ix, "aabbccx"), matched(ix, "aabbddx")) == (4, 6)
     apply_batch(ix, "a", batch({"type": "AllBlocksCleared"}))
     assert matched(ix, "aabbcc") == 0
-    assert published_at(batch(ts=12.25)) == 12.25
+    assert read_batch(batch(ts=12.25)).published_at == 12.25
 
 
 def test_hashes_can_be_numbers() -> None:
@@ -70,12 +72,14 @@ def test_hashes_can_be_numbers() -> None:
     "event",
     [
         stored("aabb", medium="CPU"),
+        stored("aabb", medium="STORAGE"),
         stored("aabb", group_idx=1),
+        stored("aabb", group_idx=2),
         stored("aabb", lookahead_token_ids=[[1], [2]]),
         stored("aabb", extra_keys=[["adapter"], ["adapter"]]),
         {"type": "SomethingNew", "field": 1},
     ],
-    ids=["cpu-copy", "other-group", "lookahead", "lora", "unknown-event"],
+    ids=["cpu-copy", "disk-copy", "other-group", "third-group", "lookahead", "lora", "unknown-event"],
 )
 def test_blocks_a_prompt_cannot_be_matched_to_are_left_out(event: dict[str, Any]) -> None:
     ix = index()
@@ -95,6 +99,7 @@ def test_a_match_stops_at_a_block_with_extra_keys() -> None:
     ix = index()
     apply_batch(ix, "a", batch(stored("aabbccdd", extra_keys=[None, ["image"], None, None])))
     assert matched(ix, "aabbccdd") == 2
+    assert matched(ix, "ccdd") == 0, "what follows the image is not the start of anything"
 
 
 def test_fields_added_by_later_versions_are_ignored() -> None:
@@ -115,17 +120,26 @@ SECRET = "ssecrett"
         msgspec.msgpack.encode({"not": "an array"}),
         batch({"no": "type"}),
         batch(stored("aabb"), stored(SECRET, token_ids=list(b"ssec"))),
+        batch(stored("aabb"), stored(SECRET, token_ids=list(SECRET.encode()) + [1, 2])),
+        batch(stored("aabb"), stored(SECRET, token_ids=[[1, 2]] * 8)),
+        batch(stored("aabb"), stored(SECRET, block_hashes=[["x"]] * 4)),
+        batch(stored("aabb"), stored(SECRET, parent_block_hash=["x"])),
+        batch(stored("aabb"), stored(SECRET, extra_keys=[None])),
+        batch(stored("aabb"), stored(SECRET, block_size=0, token_ids=[])),
         batch(stored("aabb"), {"type": "BlockRemoved"}),
+        batch(stored("aabb"), {"type": "BlockRemoved", "block_hashes": 5}),
+        batch(stored("aabb"), {"type": "BlockRemoved", "block_hashes": [[1]]}),
         msgspec.msgpack.encode([1.0, SECRET, 0]),
+        batch(stored("aabb"), stored(SECRET, extra_keys=msgspec.Raw(b"\x91" * 20_000 + b"\xc0"))),
     ],
-    ids=["empty", "not-msgpack", "map", "no-type", "token-count", "no-hashes", "events-not-a-list"],
 )
 def test_an_unreadable_batch_changes_nothing_and_its_error_quotes_nothing(payload: bytes) -> None:
     ix = index()
-    with pytest.raises(ValueError, match="not a batch of vLLM cache events") as e:
+    with pytest.raises(NotABatch) as e:
         apply_batch(ix, "a", payload)
     assert ix.snapshot("a")["blocks"] == 0, "not even the good event before the bad one"
-    assert SECRET not in str(e.value) and "ssec" not in str(e.value)
+    assert re.fullmatch(r"not a batch of vLLM cache events \(\w+\)", str(e.value))
+    assert e.value.__cause__ is None, "nor may a traceback show the original error"
 
 
 def test_recorded_frames_replay_to_the_same_index(tmp_path) -> None:
@@ -140,8 +154,10 @@ def test_recorded_frames_replay_to_the_same_index(tmp_path) -> None:
     assert matched(ix, "aabbcc") == 4
 
 
-def test_every_change_is_read_before_any_is_made() -> None:
-    assert len(read_batch(batch(stored("aabb"), removed(b"aabb")))) == 2
+def test_a_printed_frame_or_batch_does_not_show_the_prompt() -> None:
+    payload = batch(stored(SECRET))
+    for text in (repr(Frame("a", 0, 1.0, payload)), repr(read_batch(payload))):
+        assert SECRET not in text and str(ord("s")) not in text
 
 
 def test_a_gateway_without_events_does_not_import_their_packages() -> None:

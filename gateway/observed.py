@@ -9,6 +9,10 @@ for, so a prompt is matched by its bytes: the gateway never tokenizes a prompt
 and never computes an engine hash. An engine hash covers the block and
 everything before it, so a match can only follow a chain the engine has.
 
+The engine may still not use that chain. It compares tokens, and the same text
+can become other tokens: "cat" ends a cached block, but the new prompt goes on
+to say "category". Such a match is too long, nearly always by one block.
+
 The events come from outside (gateway.kvevents). There is no I/O here. Like the
 registry, this is touched only on the event loop and nothing awaits. The digests
 are never logged.
@@ -27,12 +31,19 @@ from gateway.kvindex import Prompt
 
 EngineHash = bytes | int  # vLLM sends either, depending on its configuration
 
+# match() runs on the event loop, and a prompt built for it (say, long runs of
+# spaces, cached in thousands of different tokenizations) could keep it busy
+# for many milliseconds. Past either limit it settles for what it has found.
+# Ordinary prompts of MAX_INDEXED_BYTES need a quarter of each at most.
+MAX_MATCH_STEPS = 8192
+MAX_MATCH_HASHED_BYTES = 1 << 20
+
 
 @dataclass(slots=True)
 class _Block:
-    parent: EngineHash | None
+    parent: EngineHash | None = field(repr=False)
     length: int  # of its text, in bytes
-    digest: bytes
+    digest: bytes = field(repr=False)
     copies: int = 1  # the engine can cache a block twice, and evicts each copy on its own
 
 
@@ -40,8 +51,9 @@ class _Block:
 class _Worker:
     blocks: dict[EngineHash, _Block] = field(default_factory=dict)
     # parent -> length of the text -> digest of the text -> blocks. Nearly
-    # always one block, but a text can be tokenized in more than one way.
-    children: dict[EngineHash | None, dict[int, dict[bytes, list[EngineHash]]]] = field(default_factory=dict)
+    # always one block, but a text can be tokenized in more than one way. The
+    # innermost dict is a set that keeps its order.
+    children: dict[EngineHash | None, dict[int, dict[bytes, dict[EngineHash, None]]]] = field(default_factory=dict)
     generation: int = 0
     trusted: bool = False
 
@@ -55,13 +67,16 @@ class ObservedIndex:
 
     def match(self, worker_id: str, prompt: Prompt) -> int:
         """How many leading bytes of the prompt's text the worker has cached.
-        0 while the worker is not trusted."""
+        0 while the worker is not trusted. Never the whole prompt: an engine
+        always computes the last token, so it never reuses the block with it."""
         worker = self._workers[worker_id]
         if not worker.trusted:
             return 0
         text, best = prompt.text, 0
+        limit = min(len(text), prompt.size - 1)
+        steps, hashed = 0, 0
         todo: list[tuple[EngineHash | None, int]] = [(None, 0)]
-        while todo:
+        while todo and steps < MAX_MATCH_STEPS and hashed < MAX_MATCH_HASHED_BYTES:
             block, start = todo.pop()
             best = max(best, start)
             by_length = worker.children.get(block)
@@ -71,11 +86,13 @@ class ObservedIndex:
             # adding to the digest of the one before.
             digest, end = hashlib.blake2b(digest_size=16), start
             for length in sorted(by_length):
-                if start + length > len(text):
+                if start + length > limit:
                     break
                 digest.update(text[end : start + length])
                 end = start + length
+                steps += 1
                 todo += [(child, end) for child in by_length[length].get(digest.digest(), ())]
+            hashed += end - start
         return best
 
     def store(
@@ -90,12 +107,20 @@ class ObservedIndex:
 
         A block whose parent is unknown is kept: it counts once the parent is
         stored too. A block with a token that stands for no bytes is left out,
-        and so nothing after it can match."""
+        and so nothing after it can match.
+
+        A block that is announced again is normally a second copy. But a client
+        can ask vLLM to announce the blocks its request reuses
+        (kv_cache_report_mode), and those are no copies: counting them would
+        keep a block here for good after its eviction. Such a report always
+        starts at the root, where second copies hardly ever do. So what starts
+        there is never counted twice, and at worst we forget a copy."""
         worker = self._workers[worker_id]
+        copies = 0 if parent is None else 1
         for n, block_hash in enumerate(hashes):
             known = worker.blocks.get(block_hash)
             if known is not None:
-                known.copies += 1
+                known.copies += copies
             else:
                 tokens = token_ids[n * block_size : (n + 1) * block_size]
                 try:
@@ -106,7 +131,7 @@ class ObservedIndex:
                     block = _Block(parent, len(text), hashlib.blake2b(text, digest_size=16).digest())
                     worker.blocks[block_hash] = block
                     by_digest = worker.children.setdefault(parent, {}).setdefault(block.length, {})
-                    by_digest.setdefault(block.digest, []).append(block_hash)
+                    by_digest.setdefault(block.digest, {})[block_hash] = None
             parent = block_hash
 
     def remove(self, worker_id: str, hashes: Iterable[EngineHash]) -> None:
@@ -123,7 +148,7 @@ class ObservedIndex:
             del worker.blocks[block_hash]
             by_length = worker.children[block.parent]
             by_digest = by_length[block.length]
-            by_digest[block.digest].remove(block_hash)
+            del by_digest[block.digest][block_hash]
             # Drop what is now empty, or the index would grow with every
             # prompt ever seen.
             if not by_digest[block.digest]:

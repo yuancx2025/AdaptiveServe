@@ -41,24 +41,28 @@ class CacheView:
             self._assumed = NoIndex()
         elif speculation == "in-flight":
             self._assumed = InFlightIndex(ids, self.generation)
-        elif feed is None:
-            self._assumed = PrefixIndex(ids, capacity_bytes)
-        else:
+        elif speculation != "lru":
+            raise ValueError(f"unknown speculation {speculation!r} (choose from {', '.join(SPECULATIONS)})")
+        elif feed is not None:
             # An assumption that outlives its request would hide every
             # eviction the feed reports.
             raise ValueError("speculation lru cannot be combined with a feed")
+        else:
+            self._assumed = PrefixIndex(ids, capacity_bytes)
         self._prompt_bytes = dict.fromkeys(ids, 0)
         self._matched_bytes = dict.fromkeys(ids, 0)
 
     def match(self, worker_id: str, epoch: int, prompt: Prompt) -> int:
         """How many leading bytes of the prompt the worker probably has cached.
         epoch is the worker's count of health changes."""
-        assumed = self._assumed.match(worker_id, epoch, prompt)
-        return assumed if self.feed is None else max(assumed, self.feed.match(worker_id, prompt))
+        if self.feed is None:
+            return self._assumed.match(worker_id, epoch, prompt)
+        if not prompt.by_text:
+            return 0
+        return max(self._assumed.match(worker_id, epoch, prompt), self.feed.match(worker_id, prompt))
 
     def generation(self, worker_id: str) -> int:
-        """Which engine process the worker is on, as far as the feed can tell.
-        Read it when recording a prompt and pass it to release()."""
+        """Which engine process the worker is on, as far as this view can tell."""
         return 0 if self.feed is None else self.feed.generation(worker_id)
 
     def record(self, worker_id: str, prompt: Prompt, matched_bytes: int) -> None:
@@ -66,11 +70,20 @@ class CacheView:
         what match() said, kept as a running total to check against vLLM."""
         self._prompt_bytes[worker_id] += prompt.size
         self._matched_bytes[worker_id] += matched_bytes
-        self._assumed.record(worker_id, prompt)
+        if self._assumes(prompt):
+            self._assumed.record(worker_id, prompt)
+
+    def _assumes(self, prompt: Prompt) -> bool:
+        """With a feed, a prompt that its text does not identify says nothing
+        about others with the same text. Without one it counts like any other,
+        as it did before there were feeds (docs/decisions/0006)."""
+        return self.feed is None or prompt.by_text
 
     def release(self, worker_id: str, prompt: Prompt, generation: int = 0) -> None:
-        """The request that record() was called for is done. Never raises."""
-        self._assumed.release(worker_id, prompt, generation)
+        """The request that record() was called for is done. generation is the
+        feed's at that time; a view without a feed knows only one. Never raises."""
+        if self._assumes(prompt):
+            self._assumed.release(worker_id, prompt, 0 if self.feed is None else generation)
 
     def snapshot(self, worker_id: str) -> dict[str, int]:
         return {

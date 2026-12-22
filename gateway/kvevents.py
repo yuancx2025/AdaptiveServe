@@ -17,18 +17,33 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import msgspec
 
-from gateway.observed import EngineHash, ObservedIndex
+from gateway.observed import ObservedIndex
+
+
+class _Event(msgspec.Struct):
+    """The fields we read of any event. Others, and events of a kind we don't
+    know, are no error: later versions add some."""
+
+    type: str
+    block_hashes: list[bytes | int] | None = None
+    parent_block_hash: bytes | int | None = None
+    token_ids: list[int] | None = None
+    block_size: int = 0
+    medium: str | None = None
+    group_idx: int | None = None
+    extra_keys: list[Any] | None = None
+    lookahead_token_ids: list[Any] | None = None
 
 
 class _Batch(msgspec.Struct, array_like=True):
     ts: float  # Unix seconds, by the engine's clock
-    events: list[dict[str, Any]]  # untyped, so fields and events added by later versions are no error
+    events: list[_Event]
 
 
 _decoder = msgspec.msgpack.Decoder(_Batch)
@@ -36,71 +51,71 @@ _decoder = msgspec.msgpack.Decoder(_Batch)
 Change = Callable[[ObservedIndex, str], None]
 
 
-def published_at(payload: bytes) -> float:
-    return _decoder.decode(payload).ts
+class NotABatch(ValueError):
+    """The payload is not a batch as we know it. Names only the kind of error,
+    because the text of the original one could quote the payload."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(f"not a batch of vLLM cache events ({type(error).__name__})")
 
 
-def read_batch(payload: bytes) -> list[Change]:
-    """What a batch changes in a worker's tree, in order. Raises ValueError for
-    a payload that is not a batch as we know it, before anything is changed."""
+@dataclass(frozen=True, slots=True)
+class Batch:
+    published_at: float  # Unix seconds, by the engine's clock
+    changes: list[Change] = field(repr=False)  # to a worker's tree, in order
+
+    def apply(self, index: ObservedIndex, worker_id: str) -> None:
+        for change in self.changes:
+            change(index, worker_id)
+
+
+def read_batch(payload: bytes) -> Batch:
+    """Raises NotABatch for anything it cannot read completely, so that a batch
+    is applied whole or not at all."""
     try:
-        changes: list[Change] = []
-        for event in _decoder.decode(payload).events:
-            changes += _changes(event)
-        return changes
-    except (msgspec.MsgspecError, KeyError, TypeError) as e:
-        # Only the kind of error: its text can quote the payload.
-        raise ValueError(f"not a batch of vLLM cache events ({type(e).__name__})") from None
+        batch = _decoder.decode(payload)
+        return Batch(batch.ts, [change for event in batch.events for change in _changes(event)])
+    except (msgspec.MsgspecError, RecursionError, _Malformed) as e:
+        raise NotABatch(e) from None
 
 
 def apply_batch(index: ObservedIndex, worker_id: str, payload: bytes) -> None:
-    for change in read_batch(payload):
-        change(index, worker_id)
+    read_batch(payload).apply(index, worker_id)
 
 
-def _changes(event: dict[str, Any]) -> Iterator[Change]:
-    kind = event["type"]
-    if kind == "AllBlocksCleared":
+class _Malformed(Exception):
+    pass
+
+
+def _changes(event: _Event) -> Iterator[Change]:
+    if event.type == "AllBlocksCleared":
         yield lambda index, worker_id: index.clear(worker_id)
         return
-    if kind not in ("BlockStored", "BlockRemoved"):
+    if event.type not in ("BlockStored", "BlockRemoved"):
         return
     # Copies in CPU memory or on disk have events with the same hashes. Models
     # with several kinds of attention cache have a group for each. We follow
     # GPU memory and the first group, which is all that our models have.
-    if event.get("medium") not in (None, "GPU") or event.get("group_idx") not in (None, 0):
+    if event.medium not in (None, "GPU") or event.group_idx not in (None, 0):
         return
-    hashes = event["block_hashes"]
-    if kind == "BlockRemoved":
+    hashes = event.block_hashes
+    if hashes is None:
+        raise _Malformed
+    if event.type == "BlockRemoved":
         yield lambda index, worker_id: index.remove(worker_id, hashes)
         return
-    token_ids, size = event["token_ids"], event["block_size"]
-    if len(token_ids) != len(hashes) * size:
-        raise TypeError("token count")
-    if event.get("lookahead_token_ids") is not None:
+    parent, token_ids, size, extra_keys = event.parent_block_hash, event.token_ids, event.block_size, event.extra_keys
+    if token_ids is None or size < 1 or len(token_ids) != len(hashes) * size:
+        raise _Malformed
+    if extra_keys is not None and len(extra_keys) != len(hashes):
+        raise _Malformed
+    if event.lookahead_token_ids is not None:
         return  # these hashes also cover tokens after the block, which a prompt may not share
-    for start, end in _keyed_by_text(event.get("extra_keys"), len(hashes)):
-        parent = hashes[start - 1] if start else event["parent_block_hash"]
-        yield _store(hashes[start:end], parent, token_ids[start * size : end * size], size)
-
-
-def _store(hashes: list[EngineHash], parent: EngineHash | None, token_ids: list[int], size: int) -> Change:
-    return lambda index, worker_id: index.store(worker_id, hashes, parent, token_ids, size)
-
-
-def _keyed_by_text(extra_keys: list[Any] | None, blocks: int) -> Iterator[tuple[int, int]]:
-    """The runs of blocks whose hash covers only text. Extra keys stand for a
-    LoRA adapter, a cache salt or an image: two prompts with the same text but
-    another adapter share nothing. Leaving such a block out also puts the ones
-    after it out of reach."""
-    start = 0
-    for n in range(blocks):
-        if extra_keys is not None and extra_keys[n]:
-            if start < n:
-                yield start, n
-            start = n + 1
-    if start < blocks:
-        yield start, blocks
+    # A block with extra keys belongs to a LoRA adapter, a cache salt or an
+    # image: a prompt with the same text need not share it. Leaving it out puts
+    # everything after it out of reach, so those can be left out as well.
+    n = next((n for n, keys in enumerate(extra_keys or ()) if keys), len(hashes))
+    yield lambda index, worker_id: index.store(worker_id, hashes[:n], parent, token_ids[: n * size], size)
 
 
 # --- Recorded frames
@@ -113,7 +128,7 @@ class Frame:
     worker: str
     seq: int  # counts the batches of one engine process, from 0
     received_at: float  # Unix seconds, by the clock of whoever recorded it
-    payload: bytes
+    payload: bytes = field(repr=False)
 
 
 def write_frames(path: str | Path, frames: Iterable[Frame]) -> None:

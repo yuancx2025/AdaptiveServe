@@ -22,7 +22,9 @@ It still never tokenizes a prompt and never computes an engine hash.
 **A tree per worker** (`gateway/observed.py`). A node is a block, named by the
 engine's hash. The edge to it is labelled with the length and digest of the text
 it stands for, so a prompt is matched by its bytes. An engine hash covers the
-block and all before it, so a match can only follow a chain the engine has.
+block and all before it, so a match can only follow a chain the engine has. It
+ends before the last token, which an engine always computes. One match does a
+bounded amount of work, because it runs on the event loop.
 
 **Two new packages, `pyzmq` and `msgspec`,** in a dependency group of their own.
 Only `gateway/kvevents.py` imports them, and only a gateway with an event feed
@@ -30,8 +32,16 @@ imports that. vLLM depends on both, so its environment already has them.
 
 **When in doubt, a miss.** A false match sends a request to a replica that must
 compute everything. A missed one costs at most the same prefill. So a worker
-counts as empty until its events are known to be complete, and blocks that a
-text alone cannot identify are left out: LoRA adapters, cache salts and images.
+counts as empty until its events are known to be complete. Blocks that a text
+alone cannot identify are left out: LoRA adapters, cache salts and images. So are
+requests that vLLM looks up in another way: with a cache salt, log-probabilities
+of the prompt, or a truncated prompt.
+
+**Second copies are counted, reports are not.** vLLM can cache a block twice and
+evicts each copy with an event of its own. But any client can also make it
+announce the blocks that a request reuses (`kv_cache_report_mode`), with events of
+the same shape. Those start at the first block of a prompt, where real second
+copies hardly ever do. So what starts there is never counted twice.
 
 **Payloads are prompts.** Token IDs can be turned back into text. They are never
 logged, recorded frames stay in `runs/`, and vLLM publishes on a socket file in
@@ -53,5 +63,13 @@ a private directory instead of its default, a port on every network interface.
   ignored; a batch that cannot be read makes the worker count as empty.
 - A gateway that starts after the replay buffer has rolled over cannot learn
   about blocks stored before it, which include the most used prefixes.
-- Text that the tokenizer rewrites first matches too short. Qwen3 does this to
-  accents typed as separate characters.
+- **A match can be too long.** The engine compares tokens, and the same text can
+  become other tokens in a new prompt: a cached block ends with "cat", and the
+  new prompt says "category". That is nearly always one block. It can be more when
+  a prompt repeats text that the model generated in unusual tokens.
+- Text that the tokenizer rewrites first usually matches too short. Qwen3 does
+  this to accents typed as separate characters.
+- A request for a LoRA adapter matches the base model's blocks. Only the worker
+  knows which model names are adapters. We use none (0006 has the same limit).
+- Only models with one ordinary attention cache are supported, such as Qwen3-8B.
+  Batches from a model with a sliding window can be unreadable.
