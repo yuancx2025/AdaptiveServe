@@ -14,6 +14,19 @@ Per-request overrides (headers), useful for tests and fault injection:
 With a prefix cache (off by default, see prefix_cache.py) the first token also
 waits for each uncached block of the prompt. POST /reset_prefix_cache empties
 it, like vLLM's development endpoint.
+
+With Config.kv_events set, it publishes what its cache stores and evicts, as
+vLLM does (kvevents.py): one batch when a prompt's prefill ends or a request
+ends, with every change since the last one. So nothing is published while the
+server is idle, and a reset shows up only with the next request. To make events
+go wrong, POST /mock/kv-events with any of these. The answer is what is set.
+
+    {"lose": 2}        the next 2 batches are not sent live, only replayed
+    {"repeat": 1}      the next batch is sent live twice
+    {"delay_ms": 300}  every batch from now on is sent 300 ms late
+
+A request with "vllm_xargs": {"kv_cache_report_mode": "full"} in its body also
+reports the cached blocks it reuses, as vLLM does (prefix_cache.py).
 """
 
 from __future__ import annotations
@@ -23,10 +36,13 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, MutableMapping
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import asdict, dataclass
+from typing import TYPE_CHECKING, Any
 
-from mockworker.prefix_cache import BLOCK_TOKENS, PrefixCache
+from mockworker.prefix_cache import BLOCK_TOKENS, PrefixCache, count_tokens
+
+if TYPE_CHECKING:
+    from mockworker.kvevents import Publisher
 
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
@@ -48,6 +64,9 @@ class Config:
     fail_after: int = 0  # 0 = never
     cache_blocks: int = 0  # prefix cache size; 0 = no cache
     prefill_per_block: float = 0.0  # added to ttft for each uncached block of the prompt
+    kv_events: str = ""  # where to publish cache events: ipc://PATH or tcp://*:PORT; "" = nowhere
+    kv_events_replay: str = ""  # where to answer requests for past events
+    kv_events_buffer: int = 10_000  # how many past batches to keep for that
 
 
 @dataclass(frozen=True)
@@ -72,14 +91,47 @@ class Server:
         self.log = log or logging.getLogger("mockworker")
         self._started = self._completed = self._cancelled = self._failed = 0
         self._seq = 0
-        self.cache = PrefixCache(self.cfg.cache_blocks)
+        self.cache = PrefixCache(self.cfg.cache_blocks, events=bool(self.cfg.kv_events))
+        self._publisher: Publisher | None = None
+
+    def start(self) -> None:
+        """Opens the addresses for cache events, if there are any to publish.
+        Under uvicorn with lifespan="on" the server calls this and close()
+        itself. With "off" the caller has to. A closed server stays closed: an
+        engine that restarts is a new Server."""
+        if not self.cfg.kv_events:
+            return
+        if self._publisher is None:
+            # Here, so that a mock without events needs neither package.
+            from mockworker.kvevents import Publisher
+
+            self._publisher = Publisher(self.cfg.kv_events, self.cfg.kv_events_replay, self.cfg.kv_events_buffer)
+        elif self._publisher.closed:
+            raise RuntimeError("a closed server cannot start again: create a new Server")
+
+    def close(self) -> None:
+        """Frees the addresses. They can be used again when this returns."""
+        if self._publisher is not None:
+            self._publisher.close()
 
     def stats(self) -> Stats:
         return Stats(self._started, self._completed, self._cancelled, self._failed)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "lifespan":
+            await receive()  # startup
+            await asyncio.to_thread(self.start)
+            await send({"type": "lifespan.startup.complete"})
+            await receive()  # shutdown
+            await asyncio.to_thread(self.close)
+            await send({"type": "lifespan.shutdown.complete"})
+            return
         if scope["type"] != "http":
-            return  # lifespan: nothing to set up
+            return
+        if self.cfg.kv_events and self._publisher is None:
+            raise RuntimeError('to publish cache events, call start() first or run with lifespan="on"')
+        if self._publisher is not None and self._publisher.closed:
+            raise RuntimeError("this server is closed and publishes no cache events any more: create a new one")
         method, path = scope["method"], scope["path"]
         if method == "GET" and path == "/health":
             await _respond(send, 200, b"")
@@ -89,10 +141,28 @@ class Server:
             await _respond(send, 200, self._metrics().encode(), b"text/plain; version=0.0.4")
         elif method == "POST" and path == "/reset_prefix_cache":
             await _respond_json(send, 200, {"success": self.cache.reset()})
+        elif method == "POST" and path == "/mock/kv-events" and self._publisher is not None:
+            await self._set_faults(self._publisher, receive, send)
         elif method == "POST" and path in ("/v1/completions", "/v1/chat/completions"):
             await self._complete(scope, receive, send, chat=path == "/v1/chat/completions")
         else:
             await _respond(send, 404, b"404 page not found\n", b"text/plain; charset=utf-8")
+
+    async def _set_faults(self, publisher: Publisher, receive: Receive, send: Send) -> None:
+        try:
+            publisher.faults.update(json.loads(await _read_body(receive)))
+        except _ClientGone:
+            return
+        except (ValueError, RecursionError) as e:
+            await _respond_json(send, 400, {"error": str(e)})
+            return
+        await _respond_json(send, 200, asdict(publisher.faults))
+
+    def _publish(self) -> None:
+        """Sends the cache's changes since the last call, whichever request made them."""
+        events = self.cache.take_events()
+        if events and self._publisher is not None:
+            self._publisher.publish(events)
 
     async def _complete(self, scope: Scope, receive: Receive, send: Send, chat: bool) -> None:
         try:
@@ -101,7 +171,7 @@ class Server:
                 raise ValueError("body is not a JSON object")
         except _ClientGone:
             return
-        except ValueError:  # includes json.JSONDecodeError
+        except (ValueError, RecursionError):  # json.JSONDecodeError, or nested too deeply
             await _respond_json(send, 400, {"error": "invalid JSON body"})
             return
 
@@ -116,7 +186,9 @@ class Server:
         self._started += 1
         fields = {"request_id": _header(scope, b"x-request-id"), "mock_id": mock_id}
 
-        blocks, uncached = self.cache.admit(_prompt(req))
+        prompt = _prompt(req)
+        blocks, uncached = self.cache.admit(prompt, report_reuse=_reports_reuse(req))
+        usage = _usage(count_tokens(prompt), uncached, n)
         ttft += uncached / BLOCK_TOKENS * self.cfg.prefill_per_block
 
         # The body is fully read, so the next receive() only returns when the
@@ -133,11 +205,14 @@ class Server:
 
         try:
             if not req.get("stream"):
-                if not await sleep(ttft + n * itl):
+                prefilled = await sleep(ttft)
+                if prefilled:
+                    self._publish()
+                if not prefilled or not await sleep(n * itl):
                     self._cancelled += 1
                     self.log.info("cancelled before response", extra={"fields": fields})
                     return
-                await _respond_json(send, 200, _full_response(mock_id, model, chat, n))
+                await _respond_json(send, 200, _full_response(mock_id, model, chat, n, usage))
                 self._completed += 1
                 return
 
@@ -152,6 +227,7 @@ class Server:
                 self._cancelled += 1
                 self.log.info("cancelled during prefill", extra={"fields": fields})
                 return
+            self._publish()
             for i in range(n):
                 if fail_after > 0 and i == fail_after:
                     self._failed += 1
@@ -165,12 +241,13 @@ class Server:
                     return
                 await _send_event(send, _chunk(mock_id, model, chat, i, "length" if i == n - 1 else None))
             if (req.get("stream_options") or {}).get("include_usage"):
-                await _send_event(send, _usage_chunk(mock_id, model, chat, n))
+                await _send_event(send, _usage_chunk(mock_id, model, chat, usage))
             await send({"type": "http.response.body", "body": b"data: [DONE]\n\n", "more_body": False})
             self._completed += 1
         finally:
             watcher.cancel()
             self.cache.free(blocks)
+            self._publish()
 
     def _params(self, scope: Scope) -> tuple[float, float, int]:
         ttft, itl, fail_after = self.cfg.ttft, self.cfg.itl, self.cfg.fail_after
@@ -216,6 +293,11 @@ def _prompt(req: dict[str, Any]) -> bytes:
     """The part of the request a prefix cache would see."""
     prompt = req.get("prompt", req.get("messages", ""))
     return (prompt if isinstance(prompt, str) else json.dumps(prompt)).encode()
+
+
+def _reports_reuse(req: dict[str, Any]) -> bool:
+    xargs = req.get("vllm_xargs")
+    return isinstance(xargs, dict) and xargs.get("kv_cache_report_mode") == "full"
 
 
 # --- ASGI helpers
@@ -289,8 +371,14 @@ def _object(chat: bool, stream: bool) -> str:
     return "text_completion"
 
 
-def _usage(n: int) -> dict[str, int]:
-    return {"prompt_tokens": 0, "completion_tokens": n, "total_tokens": n}
+def _usage(prompt_tokens: int, uncached: int, n: int) -> dict[str, Any]:
+    """As vLLM reports it with --enable-prompt-tokens-details."""
+    return {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": n,
+        "total_tokens": prompt_tokens + n,
+        "prompt_tokens_details": {"cached_tokens": prompt_tokens - uncached},
+    }
 
 
 def _chunk(mock_id: str, model: str, chat: bool, i: int, finish: str | None) -> dict[str, Any]:
@@ -309,18 +397,18 @@ def _chunk(mock_id: str, model: str, chat: bool, i: int, finish: str | None) -> 
     }
 
 
-def _usage_chunk(mock_id: str, model: str, chat: bool, n: int) -> dict[str, Any]:
+def _usage_chunk(mock_id: str, model: str, chat: bool, usage: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": mock_id,
         "object": _object(chat, True),
         "created": int(time.time()),
         "model": model,
         "choices": [],
-        "usage": _usage(n),
+        "usage": usage,
     }
 
 
-def _full_response(mock_id: str, model: str, chat: bool, n: int) -> dict[str, Any]:
+def _full_response(mock_id: str, model: str, chat: bool, n: int, usage: dict[str, Any]) -> dict[str, Any]:
     text = "".join(_token(i) for i in range(n))
     choice: dict[str, Any] = {"index": 0, "finish_reason": "length"}
     if chat:
@@ -334,5 +422,5 @@ def _full_response(mock_id: str, model: str, chat: bool, n: int) -> dict[str, An
         "created": int(time.time()),
         "model": model,
         "choices": [choice],
-        "usage": _usage(n),
+        "usage": usage,
     }
