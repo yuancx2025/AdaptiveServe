@@ -1,7 +1,7 @@
 # KV indexer plan: from guessed to observed cache state
 
-Written December 22, 2026. Draft: only SW-0 is built. Revised the same day,
-because Duke's GPUs are out of reach: only one step now needs a GPU.
+Written December 22, 2026. SW-0 is built, and CPU-0 passed on macOS. The
+event-driven gateway and GPU-6 comparison are still planned.
 
 **Question.** The gateway guesses what each replica has cached from the prompts
 it sent there. vLLM can publish what it really stores and evicts. How much
@@ -290,21 +290,37 @@ Qwen3's pinned tokenizer and a small Qwen3 configuration with random weights
 cache. Repeat with two engines and the planned capacity. Use
 `--kv-cache-memory-bytes` and verify the resulting capacity in the startup log.
 
-- [ ] With one engine, send a cold prompt and a warm repeat. Verify
+- [x] With one engine, send a cold prompt and a warm repeat. Verify
       `cached_tokens` in final SSE usage and the expected block-aligned reuse,
       including vLLM's last-token recomputation rule.
-- [ ] Capture a `BlockStored` with the expected leading token IDs, a
+- [x] Capture a `BlockStored` with the expected leading token IDs, a
       `BlockRemoved` from forced cache pressure, and replay the same batches.
       Send a probe after a cache reset to observe `AllBlocksCleared`.
-- [ ] Start two engines with distinct live and replay endpoints and 3,000
+- [x] Start two engines with distinct live and replay endpoints and 3,000
       blocks of 64 tokens apiece. Route through the gateway, verify both replicas
       serve requests, and check memory on the 16 GB Mac.
-- [ ] Record the wheel, Python version, tokenizer revision, launch arguments,
+- [x] Record the wheel, Python version, tokenizer revision, launch arguments,
       reported block counts and smoke-check results.
 
-If the native wheel cannot serve requests, try the pinned Linux CPU wheel in
-Docker. A scheduler-only fixture can exercise the index and decoder while
-CPU-1 waits for a serving engine.
+**Result (December 22, 2026).** The native vLLM 0.34.0 CPU wheel served
+requests on the 16 GiB arm64 Mac with Python 3.12.12 and the Qwen3-8B tokenizer
+at revision `b968826d9c46dd6066d109eabc6255188de91218`. The engine used eager
+FP16 and a one-layer Qwen3 with random weights, a 512-token context limit,
+and no checkpoint download.
+
+- With 16 blocks, a 319-token request reported 0 cached tokens cold, 256 on
+  repeat, and 0 after forced eviction. The first store carried the expected
+  Qwen3 token IDs. The subscriber saw eviction and reset, and all seven
+  live batches matched replay byte for byte.
+- The engine stored a full 320-token prompt and reported 256 cached tokens on
+  repeat. This exercises the final-token recomputation cap at a block boundary.
+- Two replicas each reported 192,000 cache tokens (3,000 × 64), using
+  98,304,000 cache bytes apiece. Four gateway completions reached replicas
+  A, B, A, B with 0, 0, 256 and 256 cached tokens. Both event streams matched
+  their private IPC replay sockets. Combined process-tree RSS was about
+  927 MiB in a post-request snapshot.
+
+CPU-1 can use the native setup to record traces at CPU timing.
 
 ## IX-0: Record per-request reuse and decision timing
 
