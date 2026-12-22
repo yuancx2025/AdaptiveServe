@@ -1,9 +1,10 @@
 """Guesses which prompt prefixes each worker has in its KV cache.
 
 The gateway never sees a worker's cache. It remembers the prompts it sent to
-each worker and assumes the worker keeps them for as long as they would fit
-(docs/decisions/0006-prefix-routing.md). So every answer here is approximate.
-Benchmarks compare the guesses with the hit counters vLLM exports.
+each worker and assumes the worker keeps them, either for as long as they would
+fit (docs/decisions/0006-prefix-routing.md) or only while their requests run.
+So every answer here is approximate. Benchmarks compare the guesses with the
+hit counters vLLM exports. The Router uses these through gateway.cacheview.
 
 A prompt is cut into fixed blocks of bytes, and each block's key is a hash of
 the block and the key before it. Two prompts therefore share a key exactly
@@ -18,8 +19,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import OrderedDict
-from collections.abc import Iterable
+from collections import Counter, OrderedDict
+from collections.abc import Container, Iterable
 from dataclasses import dataclass, field
 
 BLOCK_BYTES = 256  # about 64 tokens of English, which is the vLLM block size in our setup
@@ -68,16 +69,73 @@ def read_prompt(path: str, body: bytes, index: bool = True) -> Prompt:
     return Prompt(len(text), tuple(blocks), max_tokens)
 
 
+def _leading_bytes(prompt: Prompt, cached: Container[bytes]) -> int:
+    n = 0
+    for key in prompt.blocks:
+        if key not in cached:
+            break
+        n += 1
+    return n * BLOCK_BYTES
+
+
+class NoIndex:
+    """Assumes nothing about the prompts a worker was sent. The indexes below
+    change that, each with its own idea of how long a prompt stays cached."""
+
+    def match(self, worker_id: str, epoch: int, prompt: Prompt) -> int:
+        """How many leading bytes of the prompt the worker probably has cached."""
+        return 0
+
+    def record(self, worker_id: str, prompt: Prompt) -> None:
+        """The prompt is being sent to this worker."""
+
+    def release(self, worker_id: str, prompt: Prompt) -> None:
+        """A request recorded with this prompt is done. Must not raise."""
+
+    def size(self, worker_id: str) -> int:
+        """How many blocks the worker is assumed to have."""
+        return 0
+
+
+class InFlightIndex(NoIndex):
+    """Assumes a worker has a prompt while a request with it is in flight.
+
+    Keys are counted, because requests with the same beginning share them.
+    Health changes don't matter here: a request that is still running keeps
+    its blocks, and one that was cut off releases its own keys."""
+
+    def __init__(self, worker_ids: Iterable[str]) -> None:
+        self._workers = {i: Counter[bytes]() for i in worker_ids}
+
+    def match(self, worker_id: str, epoch: int, prompt: Prompt) -> int:
+        return _leading_bytes(prompt, self._workers[worker_id])
+
+    def record(self, worker_id: str, prompt: Prompt) -> None:
+        self._workers[worker_id].update(prompt.blocks)
+
+    def release(self, worker_id: str, prompt: Prompt) -> None:
+        counts = self._workers[worker_id]
+        for key in prompt.blocks:
+            # At 1 this was the last request with the key. Below 1 the release
+            # matches no record(): the registry logs that bug, so only clamp.
+            if counts[key] <= 1:
+                del counts[key]
+            else:
+                counts[key] -= 1
+
+    def size(self, worker_id: str) -> int:
+        return len(self._workers[worker_id])
+
+
 @dataclass
 class _WorkerCache:
     blocks: OrderedDict[bytes, None] = field(default_factory=OrderedDict)  # least recently used first
     epoch: int = 0
-    prompt_bytes: int = 0
-    matched_bytes: int = 0
 
 
-class PrefixIndex:
-    """One least-recently-used set of block keys per worker."""
+class PrefixIndex(NoIndex):
+    """Assumes a worker keeps a prompt for as long as it would fit: one
+    least-recently-used set of block keys per worker."""
 
     def __init__(self, worker_ids: Iterable[str], capacity_bytes: int) -> None:
         if capacity_bytes < BLOCK_BYTES:
@@ -86,28 +144,17 @@ class PrefixIndex:
         self._workers = {i: _WorkerCache() for i in worker_ids}
 
     def match(self, worker_id: str, epoch: int, prompt: Prompt) -> int:
-        """How many leading bytes of the prompt the worker probably has cached.
-
-        epoch is the worker's count of health changes. A new value means the
+        """epoch is the worker's count of health changes. A new value means the
         worker was away and may have restarted with an empty cache, so what
         the index knew about it is dropped."""
         cache = self._workers[worker_id]
         if cache.epoch != epoch:
             cache.epoch = epoch
             cache.blocks.clear()
-        n = 0
-        for key in prompt.blocks:
-            if key not in cache.blocks:
-                break
-            n += 1
-        return n * BLOCK_BYTES
+        return _leading_bytes(prompt, cache.blocks)
 
-    def record(self, worker_id: str, prompt: Prompt, matched_bytes: int) -> None:
-        """Notes that the prompt is being sent to this worker. matched_bytes is
-        what match() said, kept as a running total to check against vLLM."""
+    def record(self, worker_id: str, prompt: Prompt) -> None:
         cache = self._workers[worker_id]
-        cache.prompt_bytes += prompt.size
-        cache.matched_bytes += matched_bytes
         # The beginning of a prompt becomes the most recent, so eviction eats
         # prompts from their end, as vLLM does. A prefix without its first
         # block could never match.
@@ -117,10 +164,5 @@ class PrefixIndex:
         while len(cache.blocks) > self.capacity:
             cache.blocks.popitem(last=False)
 
-    def snapshot(self, worker_id: str) -> dict[str, int]:
-        cache = self._workers[worker_id]
-        return {
-            "prompt_bytes": cache.prompt_bytes,
-            "matched_bytes": cache.matched_bytes,
-            "indexed_blocks": len(cache.blocks),
-        }
+    def size(self, worker_id: str) -> int:
+        return len(self._workers[worker_id].blocks)

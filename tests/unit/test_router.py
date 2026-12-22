@@ -7,8 +7,9 @@ from collections import Counter
 import httpx
 import pytest
 
+from gateway.cacheview import SPECULATIONS, CacheView
 from gateway.cost import CostModel, Work
-from gateway.kvindex import BLOCK_BYTES, PrefixIndex, Prompt, read_prompt
+from gateway.kvindex import BLOCK_BYTES, Prompt, read_prompt
 from gateway.proxy import Outcome, RequestState, Selection, Worker
 from gateway.registry import Registry, WorkerState
 from gateway.router import NEEDS_INDEX, POLICIES, Affinity, Candidate, Router, cost_aware
@@ -31,11 +32,12 @@ def fleet(
     up: tuple[str, ...] | None = None,
     affinity: Affinity | None = None,
     cost: CostModel | None = None,
+    speculation: str = "lru",
 ) -> Router:
     reg = Registry([Worker(i, httpx.URL(f"http://127.0.0.1:{8000 + n}")) for n, i in enumerate(ids)])
     for i in ids if up is None else up:
         reg.record_probe(i, True, "test")
-    return Router(reg, policy, PrefixIndex(ids, 1000 * BLOCK_BYTES), affinity, cost)
+    return Router(reg, policy, CacheView(ids, speculation, 1000 * BLOCK_BYTES), affinity, cost)
 
 
 def body(blocks: str) -> bytes:
@@ -73,6 +75,10 @@ def ledger(router: Router) -> dict[str, tuple[int, int, int]]:
     return {
         s.worker.id: (s.in_flight, s.reserved_prefill_tokens, s.reserved_decode_tokens) for s in router.registry.states
     }
+
+
+def indexed(router: Router) -> dict[str, int]:
+    return {w["id"]: w["prefix"]["indexed_blocks"] for w in router.snapshot()["workers"]}
 
 
 def in_flight(router: Router) -> dict[str, int]:
@@ -152,8 +158,9 @@ def test_policy_that_raises_reserves_nothing() -> None:
 
     r._policy = broken
     with pytest.raises(RuntimeError):
-        r.pick(SCOPE, b"")
+        r.pick(SCOPE, body("pppp"))
     assert ledger(r) == {"a": (0, 0, 0)}
+    assert indexed(r) == {"a": 0}
 
 
 def test_finished_request_frees_its_slot_and_counts_its_outcome() -> None:
@@ -244,6 +251,49 @@ def test_snapshot_counts_reasons_per_worker() -> None:
     for n in range(3):
         pick(r, f"pppp{n}")
     assert [w["prefix"]["reasons"] for w in r.snapshot()["workers"]] == [{"no_match": 1, "affinity": 2}, {}]
+
+
+# --- Speculation: how long a prompt that was sent is assumed to be cached
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_in_flight_prompts_are_forgotten_when_their_requests_end(policy: str) -> None:
+    r = fleet(policy, "a", "b", speculation="in-flight")
+    selections = [pick(r, p) for p in ("pppp1", "pppp2", "qqqq1", "pppp1", "")]
+    assert sum(indexed(r).values()) > 0
+    for s in selections:
+        finish(r, s)
+    assert indexed(r) == {"a": 0, "b": 0}
+
+
+@pytest.mark.parametrize(
+    ("speculation", "burst", "later"),
+    [
+        ("none", ["no_match"] * 3, "no_match"),  # sees neither the burst nor the past
+        ("in-flight", ["no_match", "affinity", "affinity"], "no_match"),
+        ("lru", ["no_match", "affinity", "affinity"], "affinity"),
+    ],
+)
+def test_speculation_decides_what_routing_can_follow(speculation: str, burst: list[str], later: str) -> None:
+    r = fleet("prefix-aware", "a", "b", speculation=speculation)
+    together = [pick(r, f"pppp{n}") for n in range(3)]
+    assert [s.route_reason for s in together] == burst
+    for s in together:
+        finish(r, s)
+    assert pick(r, "pppp9").route_reason == later
+
+
+@pytest.mark.parametrize("speculation", SPECULATIONS)
+def test_snapshot_shows_the_speculation_setting(speculation: str) -> None:
+    assert fleet("cost-aware", "a", speculation=speculation).snapshot()["index"] == {"speculation": speculation}
+    without = Router(Registry([Worker("a", httpx.URL("http://127.0.0.1:8000"))]), "least-request")
+    assert "index" not in without.snapshot()
+
+
+def test_block_keys_stay_out_of_a_printed_selection() -> None:
+    s = pick(fleet("prefix-aware", "a"), "pppp")
+    assert s.prompt is not None and len(s.prompt.blocks) == 4
+    assert "prompt=" not in repr(s) and repr(s.prompt.blocks[0]) not in repr(s)
 
 
 @pytest.mark.parametrize("kw", [{"load_gap": 0}, {"min_match_bytes": 0}])
@@ -397,7 +447,7 @@ def test_cost_aware_diverts_from_a_busy_cache_and_returns_when_it_frees() -> Non
 def test_snapshot_and_startup_config_show_each_policys_own_settings() -> None:
     def config(policy: str) -> set[str]:
         snap = fleet(policy, "a").snapshot()
-        return set(snap) - {"policy", "workers"}
+        return set(snap) - {"policy", "workers", "index"}  # the index's setting is not a policy's
 
     assert config("least-request") == config("round-robin") == {"work_estimate"}
     assert config("prefix-aware") == config("prefix-hash") == {"affinity", "work_estimate"}

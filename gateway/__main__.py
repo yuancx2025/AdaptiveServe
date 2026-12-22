@@ -25,10 +25,10 @@ import httpx
 import uvicorn
 
 from gateway.app import build_app
+from gateway.cacheview import SPECULATIONS, CacheView
 from gateway.cli import configure_logging, parse_duration, split_listen
 from gateway.cost import CostModel
 from gateway.health import HealthMonitor
-from gateway.kvindex import PrefixIndex
 from gateway.proxy import Config, Picker, Proxy, StaticPicker, Worker
 from gateway.registry import Registry
 from gateway.router import NEEDS_INDEX, POLICIES, Affinity, Router
@@ -107,6 +107,12 @@ def main() -> None:
         help="track which prompts each --worker probably has cached, up to N bytes of prompt per worker:\n"
         "its KV cache size in tokens, times about 4 (0 = off; prefix policies need it)",
     )
+    ap.add_argument(
+        "--index-speculation",
+        choices=list(SPECULATIONS),
+        help="how long a prompt sent to a --worker is assumed to be cached there: not at all, until its\n"
+        "request ends, or until it would no longer fit (lru, the default with --prefix-index-bytes)",
+    )
     affinity = Affinity()
     ap.add_argument(
         "--affinity-load-gap",
@@ -181,8 +187,18 @@ def main() -> None:
         ap.error("--health-interval and --health-timeout must be positive")
     if args.prefix_index_bytes and not args.worker:
         ap.error("--prefix-index-bytes needs --worker")
-    if args.policy in NEEDS_INDEX and not args.prefix_index_bytes:
-        ap.error(f"--policy {args.policy} needs --prefix-index-bytes (a replica's KV cache size in tokens, times 4)")
+    if args.index_speculation and not args.worker:
+        ap.error("--index-speculation needs --worker")
+    speculation = args.index_speculation or ("lru" if args.prefix_index_bytes else None)
+    if speculation == "lru" and not args.prefix_index_bytes:
+        ap.error("--index-speculation lru needs --prefix-index-bytes")
+    if speculation != "lru" and args.prefix_index_bytes:
+        ap.error(f"--prefix-index-bytes has no effect with --index-speculation {speculation}")
+    if args.policy in NEEDS_INDEX and speculation is None:
+        ap.error(
+            f"--policy {args.policy} needs --prefix-index-bytes (a replica's KV cache size in tokens, times 4)"
+            " or --index-speculation"
+        )
 
     router: Router | None = None
     monitor: HealthMonitor | None = None
@@ -191,8 +207,8 @@ def main() -> None:
         try:
             registry = Registry(args.worker, fail_threshold=args.health_fail_threshold)
             index = None
-            if args.prefix_index_bytes:
-                index = PrefixIndex([w.id for w in args.worker], args.prefix_index_bytes)
+            if speculation is not None:
+                index = CacheView([w.id for w in args.worker], speculation, args.prefix_index_bytes)
             affinity = Affinity(args.affinity_load_gap, args.affinity_min_match_bytes)
             cost = CostModel(
                 prefill_ms_per_token=args.cost_prefill_ms_per_token,
@@ -207,7 +223,7 @@ def main() -> None:
         monitor = HealthMonitor(registry, interval=args.health_interval, timeout=args.health_timeout)
         picker = router
         routing = {"policy": router.name, "workers": {w.id: str(w.url) for w in args.worker}}
-        if index is not None:
+        if args.prefix_index_bytes:
             routing["prefix_index_bytes"] = args.prefix_index_bytes
         routing.update(router.config())
     else:

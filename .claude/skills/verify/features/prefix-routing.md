@@ -11,6 +11,7 @@ A gateway started with `--policy prefix-aware --prefix-index-bytes N` sends a `/
 - `spills-over` sends a hot prefix to the other worker once the load gap is reached (`"route_reason": "load"`).
 - `forgets-restarted-worker` stops following a prefix to a worker that went away and came back.
 - `predicted-vs-counted` shows the same cached share in `/debug/workers` and in the mock worker's counters for the 10,000-byte shared prefix plus distinct four-byte suffix used in the recipe below (multiples of four alone are insufficient: the mock excludes a final prompt token from cache hits).
+- `speculation-setting` changes how long a prompt is assumed to be cached. With `--index-speculation in-flight`, a prefix is followed only while a request with it runs, and `indexed_blocks` returns to 0. With `none` it is never followed.
 - `hash-affinity` sends requests sharing an eligible prefix to the same healthy worker even as its in-flight count grows.
 
 ## How to get to it (user POV)
@@ -30,6 +31,7 @@ Preconditions:
 - **Spills over.** Hold six streams on one new prefix: `for i in $(seq 1 6); do body h "$i" | curl -sSN "$GW_PREFIX/v1/completions" -H 'Content-Type: application/json' -H "X-Request-ID: verify-prefix-hot-$i" -H 'X-Mock-TTFT-Ms: 600' -d @- >/dev/null & done; wait`. The log shows one `no_match`, at least one `load`, and both workers used.
 - **Forgets a restarted worker.** Stop the worker that served `p` with `verify.sh stop-mock`, wait until `/debug/workers` says `down`, start it with `verify.sh start-mock`, source `state.env` again and wait for `up`. The next `body p again` has `"route_reason": "no_match"`.
 - **Hash affinity.** Start a temporary gateway on an unused loopback port with `--worker "mock-a=$MOCK" --worker "mock-b=$MOCK_B" --policy prefix-hash --prefix-index-bytes 51200 --affinity-load-gap 1`. Once both workers are up, send four concurrent completions with a fresh shared prefix and `X-Mock-TTFT-Ms: 650`. All four use the same `X-Worker-ID`, and the logs show `affinity` even when the chosen worker already has multiple requests in flight. Stop the temporary gateway when finished.
+- **Speculation setting.** Start a temporary gateway on an unused loopback port with the same two workers, `--policy prefix-aware --index-speculation in-flight` and no `--prefix-index-bytes`. `/debug/workers` shows `"index": {"speculation": "in-flight"}`. Hold two streams on a fresh prefix with `X-Mock-TTFT-Ms: 1500`: both go to one worker (`no_match`, then `affinity`), and its `indexed_blocks` is 39 while they run. Cancel one with `curl --max-time 0.5`, and the count stays 39 until the other ends, then is 0. A later request with that prefix logs `no_match`. Repeat with `--index-speculation none`: every request logs `no_match`. `$GW_PREFIX` shows `"lru"`. Stop the temporary gateways when finished.
 - **Proof.** Save the headers, timings, `/debug/workers` and metrics output, and the matching log lines under `"$RUN_DIR/prefix-routing/"`.
 
 ## Gotchas

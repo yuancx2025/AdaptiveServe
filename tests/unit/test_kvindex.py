@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from gateway.cacheview import CacheView
 from gateway.kvindex import (
     BLOCK_BYTES,
     MAX_BODY_BYTES,
@@ -24,12 +25,12 @@ def read(body: bytes, path: str = "/v1/completions") -> Prompt:
     return read_prompt(path, body)
 
 
-def matched(index: PrefixIndex, p: Prompt, worker: str = "a", epoch: int = 0) -> int:
+def matched(index: CacheView, p: Prompt, worker: str = "a", epoch: int = 0) -> int:
     return index.match(worker, epoch, p) // BLOCK_BYTES
 
 
-def index(blocks: int = 100) -> PrefixIndex:
-    return PrefixIndex(["a", "b"], blocks * BLOCK_BYTES)
+def index(blocks: int = 100) -> CacheView:
+    return CacheView(["a", "b"], "lru", blocks * BLOCK_BYTES)
 
 
 def test_match_is_the_shared_leading_blocks() -> None:

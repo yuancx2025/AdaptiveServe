@@ -6,7 +6,7 @@ it probably has cached, plus the prompt itself. It returns one of them and,
 if the policy can decide in more than one way, why.
 
 The Router does the rest. It builds the candidate list, notes the pick in the
-prefix index and reserves the chosen worker as its last step, so a policy
+cache view and reserves the chosen worker as its last step, so a policy
 that raises leaves nothing reserved (the proxy turns the exception into a
 503). The proxy calls release() when the worker is done with the request, and
 record() once the request has ended (docs/decisions/0005-routing-state.md).
@@ -28,8 +28,9 @@ from enum import StrEnum
 from functools import partial
 from typing import Any
 
+from gateway.cacheview import CacheView
 from gateway.cost import NO_WORK, CostModel
-from gateway.kvindex import BLOCK_BYTES, PrefixIndex, Prompt, read_prompt
+from gateway.kvindex import BLOCK_BYTES, Prompt, read_prompt
 from gateway.proxy import RequestState, Scope, Selection
 from gateway.registry import Health, Registry, WorkerState
 
@@ -139,7 +140,7 @@ class Router:
         self,
         registry: Registry,
         policy: str,
-        index: PrefixIndex | None = None,
+        index: CacheView | None = None,
         affinity: Affinity | None = None,
         cost: CostModel | None = None,
     ) -> None:
@@ -184,20 +185,28 @@ class Router:
             score = self.cost.score(ws.reserved_prefill_tokens, ws.reserved_decode_tokens, prompt, chosen.matched_bytes)
             selection = replace(selection, score=score)
         if self.index is not None:
-            self.index.record(ws.worker.id, prompt, chosen.matched_bytes)
-            selection = replace(selection, prompt_bytes=prompt.size, prefix_matched_bytes=chosen.matched_bytes)
+            selection = replace(
+                selection, prompt_bytes=prompt.size, prefix_matched_bytes=chosen.matched_bytes, prompt=prompt
+            )
         if reason is not None:
             self._reasons[ws.worker.id][reason] += 1
         self._last = states.index(ws)
-        self.registry.reserve(ws, work)  # last: nothing after it can fail
+        # Both are undone by release(), which runs only if this returns. So
+        # they come last, where nothing after them can fail.
+        if self.index is not None:
+            self.index.record(ws.worker.id, prompt, chosen.matched_bytes)
+        self.registry.reserve(ws, work)
         return selection
 
     def release(self, rs: RequestState) -> None:
         if rs.worker is not None:
-            # The work reserved travels with the request, so the release frees
-            # exactly that; no second copy is kept here to drift from it.
+            # The work reserved and the prompt recorded travel with the
+            # request, so the release undoes exactly those; no second copy is
+            # kept here to drift from them.
             work = rs.selection.work if rs.selection is not None and rs.selection.work is not None else NO_WORK
             self.registry.release(rs.worker.id, work)
+            if self.index is not None and rs.selection is not None and rs.selection.prompt is not None:
+                self.index.release(rs.worker.id, rs.selection.prompt)
 
     def record(self, rs: RequestState) -> None:
         if rs.worker is not None:
@@ -215,10 +224,13 @@ class Router:
         """The routing settings that apply to this policy, for the startup
         log and /debug/workers: prefix policies show `affinity`, cost-aware
         shows its whole `cost` model, and the rest the two settings of the
-        work estimate that their ledger uses."""
-        if self.name in USES_COST:
-            return {"cost": asdict(self.cost)}
+        work estimate that their ledger uses. A gateway with a prefix index
+        also shows how the `index` works, whatever the policy."""
         config: dict[str, Any] = {}
+        if self.index is not None:
+            config["index"] = {"speculation": self.index.speculation}
+        if self.name in USES_COST:
+            return {**config, "cost": asdict(self.cost)}
         if self.affinity is not None:
             config["affinity"] = asdict(self.affinity)
         config["work_estimate"] = {
