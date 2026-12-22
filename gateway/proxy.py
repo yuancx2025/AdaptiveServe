@@ -53,7 +53,7 @@ class Worker:
 @dataclass(frozen=True)
 class Selection:
     """The worker a Picker chose and what it knew when choosing. All but the
-    worker and the prompt go to the request log."""
+    worker, the prompt and the generation go to the request log."""
 
     worker: Worker
     in_flight_at_selection: int | None = None  # its load just before reserving this request
@@ -67,8 +67,10 @@ class Selection:
     work: Work | None = None
     score: Score | None = None  # set by cost-aware routing: the winner's score
     # Set by a picker with a prefix index, which gets it back on release.
-    # Never log it: its block keys are derived from the prompt's text.
+    # Never log it: its block keys are derived from the prompt's text. The
+    # text itself is left out, or it would stay in memory as long as the stream.
     prompt: Prompt | None = field(default=None, repr=False)
+    generation: int = 0  # the worker's engine process when the prompt was recorded
 
 
 class Picker(Protocol):

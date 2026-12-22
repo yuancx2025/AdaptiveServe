@@ -172,7 +172,8 @@ class Router:
             return None
         # Without an index the prompt is still read, for its size and
         # max_tokens (the work estimate), but not cut into block keys.
-        prompt = read_prompt(scope.get("path", ""), body, index=self.index is not None)
+        has_feed = self.index is not None and self.index.feed is not None
+        prompt = read_prompt(scope.get("path", ""), body, index=self.index is not None, text=has_feed)
         if self.index is None:
             candidates = [Candidate(s) for s in up]
         else:
@@ -186,7 +187,11 @@ class Router:
             selection = replace(selection, score=score)
         if self.index is not None:
             selection = replace(
-                selection, prompt_bytes=prompt.size, prefix_matched_bytes=chosen.matched_bytes, prompt=prompt
+                selection,
+                prompt_bytes=prompt.size,
+                prefix_matched_bytes=chosen.matched_bytes,
+                prompt=replace(prompt, text=b"") if prompt.text else prompt,
+                generation=self.index.generation(ws.worker.id),
             )
         if reason is not None:
             self._reasons[ws.worker.id][reason] += 1
@@ -206,7 +211,7 @@ class Router:
             work = rs.selection.work if rs.selection is not None and rs.selection.work is not None else NO_WORK
             self.registry.release(rs.worker.id, work)
             if self.index is not None and rs.selection is not None and rs.selection.prompt is not None:
-                self.index.release(rs.worker.id, rs.selection.prompt)
+                self.index.release(rs.worker.id, rs.selection.prompt, rs.selection.generation)
 
     def record(self, rs: RequestState) -> None:
         if rs.worker is not None:
