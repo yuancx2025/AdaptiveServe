@@ -51,6 +51,14 @@ no memory, so it shows what the index adds.
 **Order inside `pick()`.** Read the prompt, match, choose, record in the index,
 reserve. Nothing awaits and the reservation stays last (0005).
 
+**Amendment (Dec 22, 2026): how long to assume a prompt is cached.** What is
+described above is now one setting of `--index-speculation`, called `lru`. It
+stays the default and routes exactly as before. `in-flight` assumes a prompt is
+cached only while a request with it runs, so it needs no size and forgets
+nothing late. Alone it cannot follow a prefix between bursts. It is there to be
+combined with cache events from vLLM (`docs/plans/kv-indexer.md`). `none` is the
+control. `gateway/cacheview.py` hides the setting from the policies.
+
 ## Alternatives
 
 - **Capacity read from each replica's `/metrics`.** One less flag, but the

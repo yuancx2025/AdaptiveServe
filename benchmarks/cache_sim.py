@@ -42,8 +42,8 @@ from statistics import mean, median
 import httpx
 
 from benchmarks.prefix_workload import sequence
+from gateway.cacheview import CacheView
 from gateway.cost import CostModel
-from gateway.kvindex import PrefixIndex
 from gateway.proxy import Outcome, RequestState, Selection, Worker
 from gateway.registry import Registry
 from gateway.router import POLICIES, USES_COST, Affinity, Router
@@ -162,7 +162,7 @@ def simulate(
         registry.record_probe(i, True, "simulated")
     capacity = max(cache_blocks, 1) * 64 * BYTES_PER_TOKEN
     cost = cost or CostModel(bytes_per_token=BYTES_PER_TOKEN)
-    router = Router(registry, policy, PrefixIndex(ids, capacity), Affinity(load_gap=load_gap), cost)
+    router = Router(registry, policy, CacheView(ids, "lru", capacity), Affinity(load_gap=load_gap), cost)
     engines = {i: Engine(cache_blocks, SLOTS, prefill_ms) for i in ids}
 
     # Events at the same time: arrivals (0) before steps start (1), so requests

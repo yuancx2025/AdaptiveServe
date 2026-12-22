@@ -6,7 +6,7 @@ Both static and routed gateway startup validate the worker ID and upstream URL. 
 
 - `static` checks `--worker-id` and `--upstream`.
 - `routed` checks every `--worker ID=URL`.
-- `prefix-settings` requires routed workers and at least 256 index bytes for `prefix-aware`, `prefix-hash`, and `cost-aware`. The `--affinity-*` values must be positive in routed mode. The load gap controls prefix-aware routing.
+- `prefix-settings` requires routed workers and at least 256 index bytes for `prefix-aware`, `prefix-hash`, and `cost-aware`. The `--affinity-*` values must be positive in routed mode. The load gap controls prefix-aware routing. `--index-speculation lru` needs the index bytes, and `in-flight` and `none` refuse them.
 - `cost-settings` rejects nonfinite or nonpositive cost coefficients and token estimates; the queue weight may be zero but must be finite and nonnegative.
 - `base-path` preserves the path prefix for forwarded requests and health probes.
 
@@ -20,7 +20,7 @@ Preconditions: Use the same Python as the harness. Invalid arguments should exit
 
 - Run `python -m gateway --worker-id 'two words'` and `python -m gateway --worker 'two words=http://127.0.0.1:8000'`. Both exit 2 with a worker ID error.
 - Run `python -m gateway --upstream 'http://127.0.0.1:8000/?debug=1'` and `python -m gateway --worker 'replica-a=http://127.0.0.1:8000/#fragment'`. Both exit 2 with a base URL error. Repeat with dummy URL credentials and check stderr omits them.
-- Run `python -m gateway --worker a=http://127.0.0.1:1 --policy prefix-aware`, then repeat with `--policy prefix-hash` and `--policy cost-aware`. All exit 2 and name the missing `--prefix-index-bytes`. Run `python -m gateway --prefix-index-bytes 4096` and `python -m gateway --worker a=http://127.0.0.1:1 --affinity-load-gap 0` to check the invalid settings.
+- Run `python -m gateway --worker a=http://127.0.0.1:1 --policy prefix-aware`, then repeat with `--policy prefix-hash` and `--policy cost-aware`. All exit 2 and name the missing `--prefix-index-bytes`. Run `python -m gateway --prefix-index-bytes 4096` and `python -m gateway --worker a=http://127.0.0.1:1 --affinity-load-gap 0` to check the invalid settings. Do the same with `python -m gateway --worker a=http://127.0.0.1:1 --index-speculation lru` and `python -m gateway --worker a=http://127.0.0.1:1 --index-speculation in-flight --prefix-index-bytes 4096`: both exit 2 and name the flags in conflict.
 - Run `python -m gateway --worker a=http://127.0.0.1:1 --cost-queue-weight -1` and `python -m gateway --worker a=http://127.0.0.1:1 --cost-prefill-ms-per-token nan`. Both exit 2 before listening, naming the invalid queue weight or nonfinite coefficient.
 - To check a base path over HTTP, point the gateway at a test upstream serving health and completions under a prefix such as `/engine`. The client still sends `/v1/completions`. Confirm the upstream saw `/engine/health` and `/engine/v1/completions`.
 

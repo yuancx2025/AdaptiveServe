@@ -19,9 +19,10 @@ import httpx
 import pytest
 
 from gateway.app import build_app
+from gateway.cacheview import CacheView
 from gateway.cost import CostModel
 from gateway.health import HealthMonitor
-from gateway.kvindex import BLOCK_BYTES, PrefixIndex
+from gateway.kvindex import BLOCK_BYTES
 from gateway.proxy import Config, Proxy, StaticPicker, Worker
 from gateway.registry import Registry
 from gateway.router import Affinity, Router
@@ -60,9 +61,10 @@ def gateway(
     load_gap: int = 8,
     cost: CostModel | None = None,
     cfg: Config | None = None,
+    speculation: str = "lru",
 ) -> str:
     registry = Registry([Worker(i, httpx.URL(u)) for i, u in upstreams.items()], fail_threshold=2)
-    index = PrefixIndex(upstreams, index_blocks * BLOCK_BYTES) if index_blocks else None
+    index = CacheView(upstreams, speculation, index_blocks * BLOCK_BYTES) if index_blocks else None
     router = Router(registry, policy, index, Affinity(load_gap=load_gap), cost)
     monitor = HealthMonitor(registry, interval=interval, timeout=0.5)
     return serve(build_app(Proxy(cfg or Config(), router), router, monitor))
@@ -268,6 +270,47 @@ def test_hot_prefix_spills_over_at_the_load_gap(serve) -> None:
         assert [r.result() for r in runs] == [200] * 6
     reasons = {i: w["prefix"]["reasons"] for i, w in drained(gw).items()}
     assert reasons["a"]["no_match"] == 1 and reasons["b"]["load"] == 1, reasons
+
+
+@pytest.mark.parametrize(
+    ("outcome", "headers"),
+    [
+        ("ok", {"X-Mock-TTFT-Ms": "500"}),
+        ("upstream_error", {"X-Mock-TTFT-Ms": "500", "X-Mock-Fail-After": "1"}),
+        ("upstream_idle_timeout", {"X-Mock-TTFT-Ms": "30000"}),
+        ("request_timeout", {"X-Mock-TTFT-Ms": "30000"}),
+        ("client_cancelled", {"X-Mock-TTFT-Ms": "30000"}),
+    ],
+)
+def test_an_in_flight_prompt_is_forgotten_however_its_request_ends(serve, outcome: str, headers: dict) -> None:
+    limits = {"upstream_idle_timeout": Config(idle_timeout=0.8), "request_timeout": Config(request_timeout=0.8)}
+    up = {"a": serve(mock(), lifespan="off")}
+    gw = gateway(serve, "cost-aware", up, index_blocks=1, cfg=limits.get(outcome), speculation="in-flight")
+    body = {"prompt": SHARED, "max_tokens": 3, "stream": True}
+    with httpx.Client(trust_env=False, timeout=10) as client:
+        with client.stream("POST", gw + "/v1/completions", json=body, headers=headers) as r:
+            assert r.status_code == 200
+            assert workers(gw)["a"]["prefix"]["indexed_blocks"] == 48
+            if outcome == "ok":
+                r.read()
+            elif outcome != "client_cancelled":
+                with pytest.raises(httpx.RemoteProtocolError):
+                    r.read()
+    wait_for(lambda: workers(gw)["a"]["outcomes"] == {outcome: 1})
+    assert drained(gw)["a"]["prefix"]["indexed_blocks"] == 0
+
+
+def test_a_prompt_that_never_reached_its_worker_is_forgotten(serve) -> None:
+    with running(mock(), lifespan="off") as url:
+        gw = gateway(serve, "cost-aware", {"a": url}, interval=60, index_blocks=1, speculation="in-flight")
+    r = httpx.post(gw + "/v1/completions", json={"prompt": SHARED, "max_tokens": 1}, trust_env=False)
+    assert r.status_code == 502
+    assert drained(gw)["a"]["prefix"] | {"reasons": {}} == {
+        "prompt_bytes": len(SHARED),
+        "matched_bytes": 0,
+        "indexed_blocks": 0,
+        "reasons": {},
+    }
 
 
 # --- Cost-aware routing, in front of mocks with a prefix cache
