@@ -139,8 +139,8 @@ curl -s -o /dev/null -w '%{http_code}\n' localhost:8080/readyz   # 200 while any
 ```
 
 To follow each worker's prefix cache, add `--policy prefix-aware
---prefix-index-bytes N`, where N is about four times a replica's KV cache size
-in tokens. Start the mocks with `--cache-blocks 3000 --prefill-per-block 5ms` to
+--prefix-index-bytes N`, where N is a replica's KV cache size in tokens, times the
+bytes per token of your text (about 4 for ordinary English; measure it). Start the mocks with `--cache-blocks 3000 --prefill-per-block 5ms` to
 see the effect without a GPU. `--policy cost-aware` uses the same index but
 weighs what the cache saves against each worker's reserved work
 ([0007](docs/decisions/0007-cost-aware-routing.md)); set `--cost-bytes-per-token`

@@ -421,5 +421,35 @@
   "python": "3.12.12",
   "commit": "dd5e6f98764dda6b16c0a382d74f9c3c10e979ac",
   "dirty": false
+ },
+ "U30-engine-crash": {
+  "what": "real vLLM 0.34.0 cache, CPU timing",
+  "engine": [
+   "0.34.0+cpu"
+  ],
+  "model": "Qwen3, one layer, random weights",
+  "tokenizer": "Qwen3-8B",
+  "engines": 2,
+  "blocks_per_engine": 3000,
+  "block_tokens": 64,
+  "workload": "U30",
+  "workload_args": [],
+  "rate": 25,
+  "requests": 1000,
+  "seed": 351,
+  "gateway": {
+   "policy": "cost-aware",
+   "queue_weight": 0.1,
+   "prefix_index_bytes": 1394577,
+   "bytes_per_token": 7.25
+  },
+  "gateway_restarted_after_s": null,
+  "engine_b_restarted_after_s": 8,
+  "event_buffer": 100000,
+  "events": "complete",
+  "machine": "laptop, Apple M5, 16 GB",
+  "python": "3.12.12",
+  "commit": "a4dd16af8055da57a5134e88f15b6d3e9462e1c1",
+  "dirty": true
  }
 }

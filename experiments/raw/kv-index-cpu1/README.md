@@ -7,9 +7,12 @@ each. Nothing here is a speed result. The results are discussed in
 
 | File | What |
 | --- | --- |
-| `scores.csv` | `benchmarks/index_replay.py score` for each run, slice and index version |
-| `live-restart.txt` | What the running gateway itself logged around its restart, for the three restart runs |
+| `scores.csv` | `benchmarks/index_replay.py score`: every index version asked again offline, for each run and slice |
+| `live.md` | `benchmarks/live_index.py`: what the running gateway itself logged, in tokens at its own 7.25 bytes per token |
 | `manifests.json` | How each run was made: workload, seed, rate, commit |
+
+`U30-engine-crash` was made after the scoring, with the final listener, and is only
+in `live.md`.
 
 The recordings contain prompts and stay in `runs/`. `scripts/cpu-record.sh` makes
 them again from the manifests. The run with the small event buffer is not in

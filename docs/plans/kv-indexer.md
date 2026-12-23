@@ -80,7 +80,7 @@ per token, 800 requests, 10 seeds. A cell is cache hits / p95 TTFT.
   With 50% at 8 req/s it was 483 and 39. Hits changed by 0.1 points or less and
   p95 TTFT by 4% or less, in both directions. The error is measured against what
   the simulated engine reused.
-- The README tells users to size the index at four times the cache in tokens.
+- The README told users to size the index at four times the cache in tokens.
   On our 7.25-byte text that is 0.55 of the right size, and it costs 8 points
   of hits on P2. **This is V0's most expensive weakness, and V2 and V3 have no
   size to set.**
@@ -333,10 +333,11 @@ workload is intended to create cache pressure.
 at 40 req/s, and four drills. Evidence is in
 [experiments/raw/kv-index-cpu1](../../experiments/raw/kv-index-cpu1).
 
-- Summed over requests, `cached_tokens` equals vLLM's own counters exactly on both
-  engines (581,888 and 525,312 tokens).
+- In a separate U30 run of 600 requests, made afterwards, the summed `cached_tokens`
+  equals vLLM's own counters exactly on both engines (581,888 and 525,312 tokens).
+  The scored runs did not save the counters. `cpu-record.sh` does so now.
 - No event was missing in any recording, including one with an engine killed and
-  restarted halfway.
+  restarted after 15 of 80 seconds.
 - After cancelled requests and after a cache reset, the index still agreed with
   vLLM on 40 of 40 requests (`benchmarks/vllm_index_check.py`).
 
@@ -392,50 +393,75 @@ P2 cannot size V0, because its 80 prefixes are used so often that none is evicte
 
 *The matcher.* At the moment vLLM looked a prompt up, the index was exact for 14,751
 of 14,800 requests (99.7%). The other 49 are all in X and one block too long, where
-the same text became other tokens. X alone reached 98.6% and 99.0%.
+the same text became other tokens. X alone reached 98.6% and 99.0%, so its first
+round is just under the 99% target.
 
-*At the moment of routing.* Mean absolute error in tokens, round 1 / round 2:
+*What each index knew when the gateway routed.* Mean absolute error in tokens, round
+1 / round 2, all converted with the real tokenizer:
 
-| Workload | V0 | V2 | V3 | V3 as the live gateway converts it | V3 picks another worker than V0 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| P2 | 60 / 60 | 0 / 6 | 0 / 0 | 30 / 28 | 0 / 0 |
-| B8, bursts | 116 / 109 | **2,452 / 2,456** | 111 / 105 | 113 / 107 | 0 / 0 |
-| U30, 30% chat | **179 / 198** | 16 / 24 | 6 / 10 | 34 / 37 | 1.8% / 2.0% |
-| X, mixed text | 536 / 563 | 1 / 7 | 1 / 1 | **512 / 538** | 0.6% / 0.7% |
+| Workload | V0 | V1 | V2 | V3 |
+| --- | ---: | ---: | ---: | ---: |
+| P2 | 61 / 61 | 0 / 0 | 0 / 6 | 0 / 0 |
+| B8, bursts | 116 / 110 | 61 / 55 | **2,452 / 2,456** | 111 / 105 |
+| U30, 30% chat | **180 / 200** | **123 / 144** | 16 / 24 | 6 / 10 |
+| X, mixed text | 98 / 106 | 3 / 2 | 1 / 7 | 1 / 1 |
 
-The fourth column divides V3's bytes by the average bytes per token, as the live
-gateway does. It has no tokenizer.
+V1 is V0's guess in the engine's own blocks, without any events. What V0 has on top
+of V1 is its 256-byte blocks. Where V1 does as well as V3, events add nothing.
 
-*After a gateway restart, as the gateway itself logged it.* First 10 seconds:
+*What the running gateway had.* It has no tokenizer and divides by its
+`--cost-bytes-per-token`. That was 7.25 in every run, which fits P2's text. The
+table then rounds down to whole blocks, as vLLM does and the gateway does not. That
+adds 5 to 10 tokens to every version on P2:
 
-| | V0 | V3 | V3 picks another worker |
-| --- | ---: | ---: | ---: |
-| P2, two rounds | 325 / 307 | 28 / 26 | 22% / 24% |
-| P2, events older than 300 batches gone | 397 | **1,582** | 22% |
+| Workload | V0 | V2 | V3 | V3 would pick another worker |
+| --- | ---: | ---: | ---: | ---: |
+| P2 | 16 / 22 | 16 / 28 | 16 / 22 | 0 / 0 |
+| B8, bursts | 83 / 78 | **2,514 / 2,530** | 83 / 78 | 0 / 0 |
+| U30, 30% chat | **134 / 163** | 28 / 44 | 17 / 30 | 1.8% / 2.0% |
+| X, mixed text | 1,577 / 1,593 | 1,563 / 1,582 | **1,563 / 1,579** | 0.6% / 0.7% |
+| P2, 10 s after a gateway restart | **295 / 275** | 21 / 27 | 21 / 20 | 22% / 24% |
+| The same, events older than 300 batches gone | 368 | 1,763 | **1,578** | 22% |
+
+V0 routed every request, and V2 and V3 watched. So where V3 would have sent a
+request is a prediction, and what that would have changed is not known.
 
 **What it says**
 
 - **V2 alone is not usable.** In bursts it misses the prefix for four of five
   requests, as simulated.
-- **V3 helps where V0 cannot know better:** when unreadable traffic evicts blocks
-  (V0 claims a prefix that is gone for 4 to 5% of requests), and after a gateway
-  restart. Both repeat in the second round and change where requests go.
-- **V3 changes nothing on P2 and B8.** V0 is within a block on P2.
-- **X is mostly not about the index.** With a tokenizer V0's error is 98 and 106
-  tokens. The rest comes from one average for texts of 1.4 (JSON) to 4.9 (Chinese)
-  bytes per token, and V3 has the same problem in the live gateway.
+- **V3 helps where a guess cannot know better:** when unreadable traffic evicts
+  blocks (V0 claims a prefix that is gone for 4 to 5% of requests, V3 for under
+  1%), and after a gateway restart. Both repeat in the second round and would
+  change where some requests go. These two carry the gate.
+- **V3 changes nothing on P2 and B8.** In the running gateway its error is the same
+  as V0's. What is left on B8 is the order in which a burst reached the engine.
+- **X is not about the index.** One number of bytes per token cannot fit JSON (1.4)
+  and Chinese (4.9), and 7.25 fits neither. Set to X's own average of 3.4, the
+  gateway would still be 540 to 560 tokens off with V0 and 510 to 540 with V3.
 - **An incomplete feed is worse than no feed, and stays so.** V0 had relearned the
   prefixes after 10 seconds. V3 still missed them for half of the requests when the
   run ended, because vLLM does not announce a block again. See
   [known limits](kv-events.md#known-limits).
-- **The documented size for V0 is wrong for this text.** "Tokens × 4" has an error
-  of about 700 tokens on P2 and sends 10% of requests elsewhere.
+- **After an engine crash it depends on the traffic.** On P2 the error over the run
+  was 29 tokens for V0 and 36 for V3: on the engine that was left with all the
+  traffic, V3 could not see what queued prompts were about to evict. With U30's chat
+  it was 462 and 60. That run was made later, at another rate, so the traffic is not
+  the only difference. Each is a single run.
+- **The documented size for V0 was wrong for this text.** "Tokens × 4" has an error
+  of about 700 tokens on P2 and would send 10% of requests elsewhere. The README
+  now says to measure the bytes per token.
+
+*Cost, on an idle laptop.* Two workers with 3,000 blocks each, p99
+(`benchmarks/index_bench.py`): matching a 64-block prompt on both takes 0.10 ms, and
+a 1,024-block prompt 0.71 ms. An index keeps about 960 bytes per block. With 32
+workers and 1,024-block prompts it is 10.7 ms, far over our 1 ms limit.
 
 **Gate: go on, with V0 as the default.** V0's error is over one block on B8, U30 and
-X. V3 removes the large errors on U30 in both rounds and changes decisions, and it
-restores cache credit after a restart. Whether that makes anything faster is what
-GPU-6 has to show. For its churn workload, U30 has the largest repeatable
-disagreement.
+X, by both measures. V3 removes the large errors on U30 in both rounds and would
+change decisions, and it restores cache credit after a restart. Whether that makes
+anything faster is what GPU-6 has to show. For its churn workload, U30 has the
+largest repeatable disagreement.
 
 ## IX-3: Commit the predictions
 
@@ -501,8 +527,7 @@ fixed and leave the publisher drain attached in the enabled case.
       in the accuracy tables only.
 - [ ] Make V3 the default only after the recovery checks and serving margins
       pass, and the event feed shows a concrete routing or recovery benefit
-      over calibrated V0. Keep V0 for an inconclusive result and correct its
-      sizing guidance in `README.md` and `gateway/__main__.py`.
+      over calibrated V0. Keep V0 for an inconclusive result.
 
 ## Not in this plan
 
@@ -520,8 +545,9 @@ fixed and leave the publisher drain attached in the enabled case.
 - The real event delay under load, and what publishing costs the engine.
 
 Qwen3's tokenizer is no longer an open question. On real vLLM the byte matching
-was exact for Markdown, Python, JSON and Chinese, and too short for characters
-typed as a letter plus an accent.
+was exact for about 99% of requests in Markdown, Python, JSON and Chinese and one
+block too long for the rest. It was too short for characters typed as a letter plus
+an accent.
 
 ## Decisions for you
 
