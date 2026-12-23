@@ -160,11 +160,9 @@ def read_frames(path: str | Path) -> Iterator[Frame]:
 
 # --- Listening
 
-# A replay can hold thousands of batches, and receiving one that is already
-# there does not suspend. So every loop here gives the event loop back this often.
-_YIELD_EVERY_BATCHES = 8
 _END_OF_REPLAY = -1
 _LONGEST_RETRY = 60.0  # seconds
+_TOO_MANY_LATE = 5  # with both addresses right, we saw at most 2 in a row
 
 
 @dataclass(frozen=True)
@@ -251,7 +249,8 @@ class _Listener:
         self._heard = time.monotonic()
         self._agreed = False  # the last check was answered
         self._silent = False  # we said in the log that it does not answer
-        self._received = self._replays = self._failures = 0
+        self._replays = self._failures = 0
+        self._late = 0  # times in a row that only a replay brought what is new
 
     async def run(self) -> None:
         while True:
@@ -286,14 +285,19 @@ class _Listener:
                     # engine hung up. Only asking can tell.
                     before = self._agreed, self._last
                     await self._catch_up()
+                    if self._last != before[1]:
+                        self._came_late()
                     if (self._agreed, self._last) != before:
                         return
                     continue
                 seq, batch = int.from_bytes(number, "big"), read_batch(payload)
-                await self._breathe()
+                await _breathe()
                 newer = batch.published_at >= self._last_at
                 if self._agreed and seq == self._next and newer:
                     self._apply(seq, payload, batch)
+                    if self._late:
+                        self._late = 0
+                        self._index.note(self.worker_id, live=True)
                 elif self._agreed and seq < self._next and batch.published_at <= self._last_at:
                     pass  # the replay brought it first
                 else:
@@ -301,8 +305,12 @@ class _Listener:
                     # or the right number with an old one: this connection and
                     # the replay reached different processes.
                     self._index.trust(self.worker_id, False)
-                    if await self._catch_up():
+                    # If the last question was not answered, whoever answers the
+                    # next one need not be who this connection reaches.
+                    if not self._agreed or await self._catch_up():
                         return
+                    if self._agreed and (seq >= self._next or batch.published_at > self._last_at):
+                        self._came_late()  # whoever answered does not know this batch
 
     async def _catch_up(self) -> bool:
         """Whether that led to another engine process."""
@@ -330,7 +338,7 @@ class _Listener:
                     return True
                 self._heard = time.monotonic()
                 seq = int.from_bytes(number, "big", signed=True)
-                await self._breathe()
+                await _breathe()
                 if not first:
                     lost = seq > self._next
                 elif self._last is None:
@@ -374,13 +382,14 @@ class _Listener:
     def _start_over(self) -> None:
         self._agreed = False
         self._next, self._last, self._last_at = 0, None, 0.0
+        self._index.note(self.worker_id, last_seq=None, last_event_at=None)
         self._index.trust(self.worker_id, False)
         self._index.clear(self.worker_id)
 
     def _answered(self) -> None:
         self._agreed, self._failures = True, 0
         self._index.trust(self.worker_id, True)
-        self._index.note(self.worker_id, replays=self._replays)
+        self._index.note(self.worker_id, replays=self._replays, live=self._late < _TOO_MANY_LATE)
         self.caught_up.set()
         if self._silent:
             self._silent = False
@@ -395,11 +404,20 @@ class _Listener:
             self._silent = True
             self._log.warning("the engine does not replay its cache events, it counts as empty", extra=self._about())
 
-    async def _breathe(self) -> None:
-        self._received += 1
-        if self._received % _YIELD_EVERY_BATCHES == 0:
-            await asyncio.sleep(0)
+    def _came_late(self) -> None:
+        """Replays repair everything, so a connection that never brings anything
+        would go unnoticed. The index is right then, but up to a second late."""
+        self._late += 1
+        if self._late == _TOO_MANY_LATE:
+            text = "cache events come only with replays and so too late, are both addresses of this worker right?"
+            self._log.warning(text, extra=self._about())
 
     def _about(self, **fields: Any) -> dict[str, Any]:
         """Log fields. Never a payload."""
         return {"fields": {"worker": self.worker_id, "generation": self._index.generation(self.worker_id), **fields}}
+
+
+async def _breathe() -> None:
+    """After each batch. A replay can hold thousands, each can be a whole long
+    prompt, and receiving one that is already there does not suspend."""
+    await asyncio.sleep(0)

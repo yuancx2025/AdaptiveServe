@@ -235,7 +235,8 @@ def main() -> None:
         default=[],
         metavar="ID=EVENTS,REPLAY",
         help="where a --worker publishes its cache events: vLLM's --kv-events-config endpoint and\n"
-        "replay_endpoint, as ipc://PATH or tcp://IPV4:PORT (repeat for each worker)",
+        "replay_endpoint, as ipc://PATH or tcp://IPV4:PORT (repeat for each worker). In vLLM's own\n"
+        "config, write tcp://*:PORT: it does not listen on an endpoint that names an address",
     )
     ap.add_argument(
         "--index-tokenizer",

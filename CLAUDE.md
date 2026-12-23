@@ -120,7 +120,7 @@ features unless asked.
 - **Cache events** (`gateway/observed.py`, `gateway/kvevents.py`, ADR 0008), off
   by default. `ObservedIndex` is pure and touched only on the event loop. The
   listener applies a whole batch without an `await`, and gives the loop back
-  every few batches. When in doubt a worker has nothing: it is not trusted while
+  after each one. When in doubt a worker has nothing: it is not trusted while
   a gap or a restart is checked. (An engine that no longer has its oldest batches
   is trusted and shows `complete: false`.) A new engine process starts a new
   generation, which voids what was assumed about the old one, and

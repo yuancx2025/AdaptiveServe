@@ -337,8 +337,9 @@ Evidence is in
 - In a separate U30 run of 600 requests, made afterwards, the summed `cached_tokens`
   equals vLLM's own counters exactly on both engines (581,888 and 525,312 tokens).
   The scored runs did not save the counters. `cpu-record.sh` does so now.
-- No event was missing in any recording, including one with an engine killed and
-  restarted after 15 of 80 seconds.
+- No event was missing in any recording, as far as that can be checked. One had an
+  engine killed and restarted after 15 of 80 seconds. What an engine sent last
+  before it died cannot be asked for again.
 - After cancelled requests and after a cache reset, the index still agreed with
   vLLM on 40 of 40 requests (`benchmarks/vllm_index_check.py`).
 

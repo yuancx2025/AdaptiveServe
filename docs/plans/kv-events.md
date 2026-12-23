@@ -110,7 +110,9 @@ its batches from 0 and keeps the last ones for replay.
 | The engine hangs up | The socket never reconnects, so it can only bring batches of one process. The next check finds what it missed, and opens a new one |
 | No answer for 5 seconds | Keep the tree but report nothing cached, until it answers. Say so once in the log |
 | A batch it cannot read | Clear the tree and start again, waiting twice as long after each failure |
-| A long replay | Pause every 8 batches, so streams keep moving |
+| A new batch while the last question is still unanswered | Drop the connection and start with a new one. Whoever answers next need not be the engine that sent it |
+| New batches come only with replays, 5 times in a row | One of the two addresses is probably wrong. Say so once in the log, and show `live: false` |
+| A long replay | Pause after every batch, so streams keep moving |
 
 While a gap or a restart is being checked, the worker gets no credit from the
 feed. Guesses about running requests still count.
@@ -148,10 +150,16 @@ Hostile reviews and the tests changed the design in these places:
   watching.
 - **A silent feed must be loud.** Without events every request still works, so a
   wrong address looked like a gateway that found no matches. It is now in the log.
+  With only the first address wrong the feed looked healthy: replays brought
+  everything, half a second late on average. That is in the log now too.
 - **Addresses have no host names.** ZeroMQ looks them up on the one thread that
   serves every worker, and one slow answer silenced all of them.
 - **No receive limit is needed.** vLLM's side keeps what a slow listener has not
-  read yet.
+  read yet. That costs memory there, so a listener whose questions are not
+  answered closes the connection instead of leaving it unread.
+- **A pause is needed after every batch.** One batch can be a whole long prompt.
+  With 400 blocks in each, pausing every 8 batches made requests during a replay
+  wait 43 ms for the first token instead of 11 (mock workers, on a laptop).
 
 ## What I tested first
 
@@ -215,7 +223,7 @@ Three first ideas failed, and the design above avoids them:
     the prefix for half of all requests, and did not recover. V0 recovers in 10
     seconds.
   - `/debug/workers` shows `complete: false` when it happens. A benchmark run
-    is valid only if every worker was `trusted` and `complete` throughout.
+    is valid only if every worker was `trusted`, `complete` and `live` throughout.
 - **Chat requests still match nothing.** The gateway cannot read them, as today.
   Their blocks do appear in the index, so evictions they cause are seen.
 - **A match can be too long, nearly always by one block.** The engine compares

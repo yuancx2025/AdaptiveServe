@@ -63,6 +63,10 @@ a private directory instead of its default, a port on every network interface.
 
 - The index depends on vLLM's event format. Unknown fields and event types are
   ignored; a batch that cannot be read makes the worker count as empty.
+- vLLM needs a replay buffer (`buffer_steps`) of at least one batch, because the
+  listener recognizes an engine by its last one.
+- vLLM only listens on an `endpoint` that is `ipc://PATH` or `tcp://*:PORT`. With
+  any other it connects, and no live event reaches the gateway.
 - A gateway that starts after the replay buffer has rolled over cannot learn
   about blocks stored before it, which include the most used prefixes.
 - **A match can be too long.** The engine compares tokens, and the same text can
