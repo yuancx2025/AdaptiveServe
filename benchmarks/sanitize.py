@@ -34,8 +34,10 @@ PRIVATE_KEYS = {
     "prompt", "prompts", "generated_texts", "texts", "input", "inputs", "output", "outputs", "messages", "job_id",
 }
 GPU_UUID = re.compile(r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
+# A storage directory at any depth, with its parents and the name below it. Not
+# a list of full roots: one directory can have two paths (a symlink and its target).
 PATH_PATTERNS = [
-    re.compile(r"/(?:home|Users|usr/xtmp|scratch|work|tmp)/[A-Za-z0-9._-]+"),
+    re.compile(r"/(?:[A-Za-z0-9._-]+/)*?(?:(?:home|Users|xtmp|scratch|work|tmp)/)+[A-Za-z0-9._-]+"),
 ]
 
 
