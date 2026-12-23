@@ -330,7 +330,8 @@ workload is intended to create cache pressure.
       evidence such as lengths, timings and opaque identifiers.
 
 **Result (December 22, 2026).** Two rounds each of P2, B8, U30 and X, 2,000 requests
-at 40 req/s, and four drills. Evidence is in
+at 40 req/s, and four drills. One more engine crash, on U30, was recorded later.
+Evidence is in
 [experiments/raw/kv-index-cpu1](../../experiments/raw/kv-index-cpu1).
 
 - In a separate U30 run of 600 requests, made afterwards, the summed `cached_tokens`
@@ -412,7 +413,7 @@ of V1 is its 256-byte blocks. Where V1 does as well as V3, events add nothing.
 *What the running gateway had.* It has no tokenizer and divides by its
 `--cost-bytes-per-token`. That was 7.25 in every run, which fits P2's text. The
 table then rounds down to whole blocks, as vLLM does and the gateway does not. That
-adds 5 to 10 tokens to every version on P2:
+adds 4 to 9 tokens to every version on P2:
 
 | Workload | V0 | V2 | V3 | V3 would pick another worker |
 | --- | ---: | ---: | ---: | ---: |
@@ -486,7 +487,7 @@ the primary comparisons so that V0 and V3 both pay the publishing cost.
 
 | Workload | Conditions per round | Initial cells | Question |
 | --- | --- | ---: | --- |
-| P2 at 13 req/s | Calibrated V0, V3, V0 at “tokens × 4” | 9 | Does V3 preserve serving performance? How much does documented sizing cost? |
+| P2 at 13 req/s | Calibrated V0, V3, V0 at “tokens × 4” | 9 | Does V3 preserve serving performance? How much does a V0 size of 0.55 of the right one cost? |
 | B8 at 10 req/s | Calibrated V0, V2, V3 | 9 | Does in-flight speculation recover the reuse lost by events alone? |
 | P2 at 10 req/s with a gateway restart | Calibrated V0, V3 | 6 | How much recompute and goodput are lost while the gateway recovers with warm worker caches? |
 | One churn workload, U30 or X | Calibrated V0, V3 | 6 | Does the largest repeatable IX-1 disagreement translate into serving impact? |

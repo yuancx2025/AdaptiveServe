@@ -6,7 +6,7 @@ Both static and routed gateway startup validate the worker ID and upstream URL. 
 
 - `static` checks `--worker-id` and `--upstream`.
 - `routed` checks every `--worker ID=URL`.
-- `prefix-settings` requires routed workers and at least 256 index bytes for `prefix-aware`, `prefix-hash`, and `cost-aware`. The `--affinity-*` values must be positive in routed mode. The load gap controls prefix-aware routing. `--index-speculation lru` needs the index bytes, and `in-flight` and `none` refuse them. `--index-feed events` and `--index-shadow events/...` need one `--worker-events` for each worker and an `--index-tokenizer` that works on bytes, and refuse `lru`.
+- `prefix-settings` requires routed workers and, for `prefix-aware`, `prefix-hash`, and `cost-aware`, an index: `--prefix-index-bytes` (at least 256), `--index-speculation` or `--index-feed`. The `--affinity-*` values must be positive in routed mode. The load gap controls prefix-aware routing. `--index-speculation lru` needs the index bytes, and `in-flight` and `none` refuse them. `--index-feed events` and `--index-shadow events/...` need one `--worker-events` for each worker and an `--index-tokenizer` that works on bytes, and refuse `lru`.
 - `cost-settings` rejects nonfinite or nonpositive cost coefficients and token estimates; the queue weight may be zero but must be finite and nonnegative.
 - `base-path` preserves the path prefix for forwarded requests and health probes.
 
