@@ -11,8 +11,13 @@ each. Nothing here is a speed result. The results are discussed in
 | `live.md` | `benchmarks/live_index.py`: what the running gateway itself logged, in tokens at its own 7.25 bytes per token |
 | `manifests.json` | How each run was made: workload, seed, rate, commit |
 
-`U30-engine-crash` was made after the scoring, with the final listener, and is only
+`U30-engine-crash` was made after the scoring, with a later listener, and is only
 in `live.md`.
+
+The listener changed again after these runs. Two more recordings with the final one
+are not in these files: U30 with a gateway restart and an engine crash, and U30 at
+1.5 req/s. When vLLM looked each prompt up, the index agreed with it on all 645 and
+84 scored requests.
 
 The recordings contain prompts and stay in `runs/`. `scripts/cpu-record.sh` makes
 them again from the manifests. The run with the small event buffer is not in
