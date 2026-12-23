@@ -34,6 +34,16 @@ def test_sanitize_retains_placement_evidence_without_private_identifiers(tmp_pat
     assert not (saved / "gateway.log").exists()
 
 
+def test_sanitize_leaves_the_prometheus_recording_out(tmp_path) -> None:
+    run = tmp_path / "session"
+    block = run / "prometheus" / "01KCXYZ"
+    block.mkdir(parents=True)
+    (block / "meta.json").write_text(json.dumps({"ulid": "01KCXYZ"}))
+    (run / "events.csv").write_text("unix_time,event,detail\n")
+    saved = sanitize(run, tmp_path / "public")
+    assert [p.name for p in saved.rglob("*")] == ["events.csv"]
+
+
 def test_sanitize_keeps_every_manifest_param_the_jobs_write(tmp_path) -> None:
     # sanitize.py drops keys that can hold prompt text, such as "prompts". A
     # job parameter with one of those names would vanish from the manifest.

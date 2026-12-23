@@ -4,6 +4,7 @@ What it does:
   * copies only data files: *.json, *.csv, metrics *.txt, job.sbatch,
     gpu-topology.txt;
     never server logs or slurm-*.out, which contain hostnames and paths;
+    never the Prometheus recording (prometheus/), whose blocks have a meta.json;
   * drops JSON keys that can hold prompt or output text and Slurm job IDs;
   * replaces GPU UUIDs with stable per-run aliases for placement evidence;
   * replaces SCRUB_TERMS (from deploy/slurm/site.env or the environment),
@@ -92,7 +93,7 @@ def main() -> None:
     copied, skipped = 0, 0
     for path in sorted(p for p in src.rglob("*") if p.is_file()):
         rel = path.relative_to(src)
-        if not wanted(path):
+        if rel.parts[0] == "prometheus" or not wanted(path):
             skipped += 1
             continue
         out = dest / rel

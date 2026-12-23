@@ -64,6 +64,8 @@ class Registry:
         self.fail_threshold = fail_threshold
         self.log = log or logging.getLogger("gateway.registry")
         self._by_id = {s.worker.id: s for s in self.states}
+        # Errors that release() logged and repaired. The repair leaves no other trace.
+        self.ledger_corrections = 0
 
     def reserve(self, ws: WorkerState, work: Work = NO_WORK) -> None:
         ws.in_flight += 1
@@ -78,15 +80,18 @@ class Registry:
         stays at zero, each on its own."""
         ws = self._by_id.get(worker_id)
         if ws is None:
+            self.ledger_corrections += 1
             self.log.error("release for an unknown worker", extra={"fields": {"worker": worker_id}})
             return
         if ws.in_flight == 0:
+            self.ledger_corrections += 1
             self.log.error("release without a reservation", extra={"fields": {"worker": worker_id}})
             return
         ws.in_flight -= 1
         prefill = ws.reserved_prefill_tokens - work.prefill_tokens
         decode = ws.reserved_decode_tokens - work.decode_tokens
         if prefill < 0 or decode < 0:
+            self.ledger_corrections += 1
             self.log.error(
                 "release of more work than reserved",
                 extra={"fields": {"worker": worker_id, "prefill_tokens": prefill, "decode_tokens": decode}},
@@ -97,6 +102,7 @@ class Registry:
             # Nothing is reserved, so no work can be: some release freed less
             # than its reservation. Log it and start clean rather than skew
             # every later routing decision.
+            self.ledger_corrections += 1
             self.log.error(
                 "work left reserved with nothing in flight",
                 extra={

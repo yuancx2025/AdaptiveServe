@@ -14,7 +14,9 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["ruff>=0.8", "pytest>=8"]
+# prometheus-client checks the format of /metrics in the tests; the gateway
+# never imports it (docs/decisions/0010-metrics.md).
+dev = ["ruff>=0.8", "pytest>=8", "prometheus-client>=0.27"]
 # Plots and notebooks on your laptop: `uv sync --group analysis`.
 analysis = ["numpy>=2", "pandas>=2.2", "matplotlib>=3.9"]
 

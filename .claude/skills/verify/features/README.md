@@ -38,3 +38,4 @@ Each feature file has an H1 and one paragraph on the user-visible behavior, then
 - [Prefix routing](./prefix-routing.md): prefix-aware can send a hot prefix to a less busy worker, while prefix-hash pins eligible prefixes to one healthy worker.
 - [Cost-aware routing](./cost-routing.md): requests go to the worker with the least estimated work, weighing a cached prefix against queued work, and reserved work returns to 0.
 - [Worker health and readiness](./health.md): a worker that fails its health checks gets no new requests until it recovers; `/readyz` is 503 when no worker is up.
+- [Metrics](./metrics.md): `/metrics` counts every request once by outcome, agrees with the request log and `/debug/workers`, and shows overdue requests while they wait.

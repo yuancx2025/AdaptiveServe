@@ -29,7 +29,8 @@ from gateway.cli import configure_logging, parse_duration, split_listen
 from gateway.cost import CostModel
 from gateway.health import HealthMonitor
 from gateway.kvindex import PrefixIndex
-from gateway.proxy import Config, Picker, Proxy, StaticPicker, Worker
+from gateway.metrics import Metrics
+from gateway.proxy import Config, Proxy, StaticPicker, Worker
 from gateway.registry import Registry
 from gateway.router import NEEDS_INDEX, POLICIES, Affinity, Router
 
@@ -186,7 +187,7 @@ def main() -> None:
 
     router: Router | None = None
     monitor: HealthMonitor | None = None
-    picker: Picker
+    picker: Router | StaticPicker
     if args.worker:
         try:
             registry = Registry(args.worker, fail_threshold=args.health_fail_threshold)
@@ -220,7 +221,8 @@ def main() -> None:
     cfg.request_timeout = args.request_timeout
     cfg.idle_timeout = args.idle_timeout
     cfg.write_timeout = args.write_timeout
-    proxy = Proxy(cfg, picker, log=logging.getLogger("gateway.proxy"), policy=routing["policy"])
+    metrics = Metrics(picker)
+    proxy = Proxy(cfg, picker, metrics.hooks(), logging.getLogger("gateway.proxy"), policy=routing["policy"])
     host, port = args.listen
     log.info("listening", extra={"fields": {"addr": f"{host}:{port}", **routing}})
 
@@ -228,7 +230,7 @@ def main() -> None:
     # never add `workers=`. uvicorn has no whole-response write timeout, which
     # is what long streams need (docs/decisions/0003).
     uvicorn.run(
-        build_app(proxy, router, monitor),
+        build_app(proxy, router, monitor, metrics),
         host=host,
         port=port,
         log_config=None,  # keep our JSON logging
