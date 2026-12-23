@@ -8,6 +8,7 @@ from statistics import mean, pstdev
 
 import pytest
 
+from benchmarks import cache_sim
 from benchmarks.cache_sim import (
     SCENARIOS,
     arrival_times,
@@ -73,6 +74,23 @@ def test_open_loop_overload_falls_behind_and_loses_goodput() -> None:
     assert r["req_s"] < 0.5 * 200
     assert r["p95_ttft"] > 5000
     assert r["goodput"] < 0.5 * r["req_s"]
+
+
+def test_every_request_keeps_its_own_time_when_bursts_overlap(monkeypatch) -> None:
+    """The order in which the requests are listed must not matter."""
+    n, times = 160, burst_times(160, 10, 1, 8)
+    order = sorted(range(n), key=times.__getitem__)
+    assert order != list(range(n)), "with this seed some bursts overlap"
+    prompts, outputs = shared_prefix_prompts([i // 8 for i in range(n)], 3072, 192), [1 + i % 60 for i in range(n)]
+    chat = frozenset(range(0, n, 7))
+
+    def run(numbers: list[int]) -> dict[str, float]:
+        monkeypatch.setattr(cache_sim, "burst_times", lambda *_: [times[i] for i in numbers])
+        unread = frozenset(at for at, i in enumerate(numbers) if i in chat)
+        jobs = [prompts[i] for i in numbers], [outputs[i] for i in numbers]
+        return simulate("cost-aware", *jobs, 0, rate=10, cost=SIM_COST, index="events/none", burst=8, chat=unread)
+
+    assert run(list(range(n))) == run(order)
 
 
 def test_each_request_generates_its_own_output_length() -> None:

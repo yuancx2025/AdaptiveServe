@@ -61,9 +61,12 @@ class ScriptedEngine:
                 await self.ready.wait()
                 if not self.answers:
                     continue
-                for seq, payload in self.buffer:
+                for n, (seq, payload) in enumerate(self.buffer):
                     if seq >= self.asked[-1]:
                         await r.send_multipart((client, b"", b"", seq.to_bytes(8, "big"), payload))
+                    # Sending does not suspend. In chunks, so that the listener finds many waiting.
+                    if n % 50 == 49:
+                        await asyncio.sleep(0)
                 await r.send_multipart((client, b"", b"", (-1).to_bytes(8, "big", signed=True), b""))
 
     async def send(self, seq: int, payload: bytes) -> None:

@@ -69,7 +69,7 @@ per token, 800 requests, 10 seeds. A cell is cache hits / p95 TTFT.
 | Workload | V0 | V0, sized by "tokens × 4" | V2 | V3 |
 | --- | ---: | ---: | ---: | ---: |
 | P2 at 13 req/s | 84.5% / 2,906 ms | 76.2% / 2,998 ms | 83.1% / 3,743 ms | 84.5% / 2,906 ms |
-| B8 at 10 req/s: bursts of 8 on a new prefix | 82.4% / 1,171 ms | 82.4% / 1,171 ms | 70.6% / 1,987 ms | 82.4% / 1,171 ms |
+| B8 at 10 req/s: bursts of 8 on a new prefix | 82.4% / 1,225 ms | 82.4% / 1,225 ms | 70.7% / 1,949 ms | 82.4% / 1,225 ms |
 | P2 at 10 req/s, gateway restarted halfway | 79.9% / 1,255 ms | not run | 84.0% / 1,538 ms | 84.7% / 1,239 ms |
 
 - V2's p95 was worse than V0's in 10 of 10 seeds, on both P2 and B8.
@@ -89,6 +89,10 @@ The simulator gives the engine and the index the same byte blocks and does not
 cache generated tokens, so it cannot show tokenization error. The scripts are
 throwaway. EV-5 rebuilds these cases in `benchmarks/cache_sim.py` and must
 reproduce the table.
+
+The B8 numbers were corrected on December 22, 2026. Where two bursts overlapped, the
+first version sent some prompts at another request's time. That changed p95 TTFT by
+2% to 5%, hits by at most 0.1 points, and no conclusion.
 
 ## Design
 
@@ -117,12 +121,12 @@ cache hits / p95 TTFT.
 
 | Feed | Speculation | | P2 at 13 req/s | B8 at 10 req/s | P2 at 10 req/s, restarted |
 | --- | --- | --- | ---: | ---: | ---: |
-| `none` | `none` | control: no index | 57.0% / 7,562 ms | 70.6% / 1,987 ms | 56.7% / 2,815 ms |
-| `none` | `in-flight` | | 65.8% / 3,497 ms | 82.4% / 1,171 ms | 62.1% / 1,604 ms |
-| `none` | `lru` | **V0** | 84.5% / 2,906 ms | 82.4% / 1,171 ms | 79.9% / 1,255 ms |
-| `events` | `none` | **V2** | 83.1% / 3,743 ms | 70.6% / 1,987 ms | 84.0% / 1,538 ms |
-| `events` | `in-flight` | **V3** | 84.5% / 2,906 ms | 82.4% / 1,171 ms | 84.7% / 1,239 ms |
-| `events` | `lru` | rejected | 84.5% / 2,906 ms | 82.4% / 1,171 ms | 84.7% / 1,239 ms |
+| `none` | `none` | control: no index | 57.0% / 7,562 ms | 70.7% / 1,949 ms | 56.7% / 2,815 ms |
+| `none` | `in-flight` | | 65.8% / 3,497 ms | 82.4% / 1,225 ms | 62.1% / 1,604 ms |
+| `none` | `lru` | **V0** | 84.5% / 2,906 ms | 82.4% / 1,225 ms | 79.9% / 1,255 ms |
+| `events` | `none` | **V2** | 83.1% / 3,743 ms | 70.7% / 1,949 ms | 84.0% / 1,538 ms |
+| `events` | `in-flight` | **V3** | 84.5% / 2,906 ms | 82.4% / 1,225 ms | 84.7% / 1,239 ms |
+| `events` | `lru` | rejected | 84.5% / 2,906 ms | 82.4% / 1,225 ms | 84.7% / 1,239 ms |
 
 - **The restart column assumes a complete replay.** vLLM keeps a limited number of
   batches. If the oldest are gone, V3 does not know the most used prefixes

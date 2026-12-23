@@ -143,7 +143,8 @@ def arrival_times(requests: int, rate: float, seed: int) -> list[float]:
 
 
 def burst_times(requests: int, rate: float, seed: int, burst: int) -> list[float]:
-    """The same average rate, but `burst` requests at a time."""
+    """The same average rate, but `burst` requests at a time. A burst can begin
+    before the one before it is over, so later requests can have earlier times."""
     starts = arrival_times(-(-requests // burst), rate / burst, seed)
     return [starts[i // burst] + BURST_MS * (i % burst) for i in range(requests)]
 
@@ -177,8 +178,9 @@ def simulate(
 
     `index` is the gateway's index setting, FEED/SPECULATION as --index-shadow
     spells it; lru has the engines' real size. Open-loop requests come `burst`
-    at a time. The prompts numbered in `chat` are sent as chat messages, which
-    the index cannot read. After `restart_at` requests the gateway restarts:
+    at a time, each prompt at its own time. The prompts numbered in `chat` are
+    sent as chat messages, which the index cannot read. After `restart_at`
+    requests were sent the gateway restarts:
     what it guessed is gone, and a feed replays everything."""
     outputs = [output] * len(prompts) if isinstance(output, int) else list(output)
     if len(outputs) != len(prompts) or min(outputs, default=1) < 1:
@@ -206,7 +208,9 @@ def simulate(
     # before open-loop clients send (4), so a pick sees those releases. It also
     # sees the cache events that have arrived by then (3).
     events: list[tuple[float, int, int, str, Request | None]] = []
-    pending, n = iter(enumerate(zip(prompts, outputs, strict=True))), 0
+    times = [0.0] * len(prompts) if rate is None else burst_times(len(prompts), rate, seed, burst)
+    order = sorted(range(len(prompts)), key=times.__getitem__)
+    pending, n = iter(enumerate(order)), 0  # the requests by number, as they are sent
     reported: dict[str, deque[list[dict]]] = {i: deque() for i in ids}
 
     def push(at: float, kind: int, worker: str, request: Request | None = None) -> None:
@@ -217,8 +221,9 @@ def simulate(
     def send(now: float) -> None:
         if (job := next(pending, None)) is None:
             return
-        number, (prompt, out) = job
-        if number == restart_at and observed is None:
+        sent, number = job
+        prompt, out = prompts[number], outputs[number]
+        if sent == restart_at and observed is None:
             router.index = view()
         path, content = "/v1/completions", {"prompt": prompt.decode()}
         if number in chat:
@@ -232,8 +237,8 @@ def simulate(
         for _ in range(concurrency):
             send(0.0)
     else:
-        for at in burst_times(len(prompts), rate, seed, burst):
-            push(at, 4, "")
+        for number in order:
+            push(times[number], 4, "")
     finished: list[Request] = []
     now = 0.0
     while events:

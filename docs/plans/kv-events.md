@@ -337,7 +337,8 @@ Only after EV-4's recovery tests pass.
       V3. After an eviction, V0 still follows the prefix, and V2 and V3 don't.
 - [x] **Simulator:** event delay, bursts, the restart and unreadable traffic move
       into `cache_sim.py` (`cache_sim indexes`). It reproduces the other plan's
-      tables, and V3 has the same hits as V0 on P2, P3 and B8.
+      tables to within 0.5 points of hits, and V3 has the same hits as V0 on P2, P3
+      and B8.
 - [x] Helpers in `common.sh` for a job script that starts vLLM with events on, a
       100,000-batch buffer, and socket files in a private `/tmp` directory. Socket
       paths are limited to about 100 characters, so they cannot go in the run
