@@ -32,7 +32,9 @@ imports that. vLLM depends on both, so its environment already has them.
 
 **When in doubt, a miss.** A false match sends a request to a replica that must
 compute everything. A missed one costs at most the same prefill. So a worker
-counts as empty until its events are known to be complete. Blocks that a text
+counts as empty while it is in doubt whether we missed something. If the engine no
+longer has its oldest batches, the index goes on with what it knows and shows
+`complete: false`. Blocks that a text
 alone cannot identify are left out: LoRA adapters, cache salts and images. So are
 requests that vLLM looks up in another way: with a cache salt, log-probabilities
 of the prompt, or a truncated prompt.

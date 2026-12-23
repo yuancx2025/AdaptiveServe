@@ -40,6 +40,7 @@ class ScriptedEngine:
     """Sends exactly what it is told to, and replays what is in its buffer."""
 
     def __init__(self, directory: str) -> None:
+        self.directory = directory
         self.endpoint = Endpoint(f"ipc://{directory}/e", f"ipc://{directory}/r")
         self.buffer: list[tuple[int, bytes]] = []
         self.asked: list[int] = []
@@ -75,7 +76,7 @@ async def listening(
     with tempfile.TemporaryDirectory(prefix="kv", dir="/tmp") as directory:
         engine = ScriptedEngine(directory)
         engine.buffer = buffer or []
-        task = asyncio.create_task(engine.run())
+        task = engine.task = asyncio.create_task(engine.run())
         index = ObservedIndex(["a"], LETTERS)
         feed = EventFeed(index, {"a": engine.endpoint}, timing, tap=tap)
         try:
@@ -235,9 +236,164 @@ def test_other_errors_are_named_without_their_text(caplog, monkeypatch) -> None:
             monkeypatch.setattr(index, "store", fail)
             await engine.send(1, batch(11, "b"))
             await until(lambda: any("listener failed" in r.getMessage() for r in caplog.records))
+            assert blocks(index) == set(), "the batch may have been applied in part"
 
     asyncio.run(scenario())
     assert {r.fields.get("error") for r in caplog.records if "failed" in r.getMessage()} == {"KeyError"}
+
+
+async def replace(engine: ScriptedEngine, old: asyncio.Task[None], buffer: list[tuple[int, bytes]]) -> ScriptedEngine:
+    """Another engine process at the same addresses."""
+    old.cancel()
+    await asyncio.wait([old])
+    new = ScriptedEngine(engine.directory)
+    new.buffer = buffer
+    return new
+
+
+def test_a_quick_restart_is_found_even_if_the_next_number_fits() -> None:
+    """The new process is there before any check went unanswered, and goes on
+    with just the number we expect. The old connection must not bring it."""
+
+    async def scenario() -> None:
+        quick = Timing(quiet=0.2, answer=1, startup=2)
+        async with listening(quick, buffer=[(n, batch(10 + n, "abc"[n])) for n in range(3)]) as (engine, index, _):
+            new = await replace(engine, engine.task, [(n, batch(50 + n, "wxyz"[n])) for n in range(4)])
+            task = asyncio.create_task(new.run())
+            async with asyncio.timeout(3):
+                while index.generation("a") == 0:
+                    await asyncio.sleep(0.02)
+                    await new.send(*new.buffer[3])
+            await until(lambda: index.snapshot("a")["trusted"])
+            assert blocks(index) == {b"w", b"x", b"y", b"z"}
+            task.cancel()
+            await asyncio.wait([task])
+
+    asyncio.run(scenario())
+
+
+def test_an_engine_that_comes_up_later_is_heard() -> None:
+    """The first connection found nobody and does not try again. A batch that
+    only a check finds is the sign to open a new one."""
+
+    async def scenario() -> None:
+        with tempfile.TemporaryDirectory(prefix="kv", dir="/tmp") as directory:
+            engine, index = ScriptedEngine(directory), ObservedIndex(["a"], LETTERS)
+            quick = Timing(quiet=0.05, answer=0.2, startup=0.1)
+            feed = EventFeed(index, {"a": engine.endpoint}, quick)
+            await feed.start()
+            engine.buffer = [(0, batch(50, "x"))]
+            task = asyncio.create_task(engine.run())
+            await until(lambda: blocks(index) == {b"x"} and index.snapshot("a")["trusted"])
+            engine.buffer.append((1, batch(51, "y")))
+            await until(lambda: b"y" in blocks(index))
+            async with asyncio.timeout(3):
+                while b"z" not in blocks(index):
+                    await engine.send(2, batch(52, "z"))  # in no replay
+                    await asyncio.sleep(0.02)
+            await feed.aclose()
+            task.cancel()
+            await asyncio.wait([task])
+
+    asyncio.run(scenario())
+
+
+def test_after_a_restart_it_hears_the_new_process_and_not_the_old_one() -> None:
+    """A leftover engine still holds the connection when another one takes over
+    its addresses. The batch that proves it is in no replay."""
+
+    async def scenario() -> None:
+        async with listening(Timing(quiet=0.1, answer=1, startup=2), buffer=[(0, batch(10, "a"))]) as (old, index, _):
+            new = ScriptedEngine(old.directory)
+            new.buffer = [(0, batch(50, "x"))]
+            task = asyncio.create_task(new.run())
+            await until(lambda: index.generation("a") == 1 and index.snapshot("a")["trusted"])
+            async with asyncio.timeout(3):
+                while b"y" not in blocks(index):
+                    await new.send(1, batch(51, "y"))
+                    await asyncio.sleep(0.02)
+            task.cancel()
+            await asyncio.wait([task])
+
+    asyncio.run(scenario())
+
+
+def test_a_worker_is_not_trusted_while_a_gap_is_filled() -> None:
+    trusted: list[bool] = []
+
+    async def scenario() -> None:
+        def tap(frame: Frame) -> None:
+            trusted.append(index.snapshot("a")["trusted"])
+
+        with tempfile.TemporaryDirectory(prefix="kv", dir="/tmp") as directory:
+            engine, index = ScriptedEngine(directory), ObservedIndex(["a"], LETTERS)
+            engine.buffer = [(0, batch(10, "a"))]
+            task = asyncio.create_task(engine.run())
+            feed = EventFeed(index, {"a": engine.endpoint}, Timing(quiet=0.05, answer=1, startup=2), tap=tap)
+            await feed.start()
+            assert index.snapshot("a")["trusted"]
+            engine.buffer += [(n, batch(10 + n, "abcd"[n])) for n in (1, 2, 3)]  # none of them is sent live
+            await until(lambda: len(trusted) == 4 and index.snapshot("a")["trusted"])
+            await feed.aclose()
+            task.cancel()
+            await asyncio.wait([task])
+
+    asyncio.run(scenario())
+    assert trusted == [False] * 4
+
+
+def test_a_number_missing_inside_a_replay_voids_what_was_known(caplog) -> None:
+    """vLLM takes a number before it encodes the batch. If that fails, nobody
+    ever gets the batch, and it may have evicted anything."""
+
+    async def scenario() -> None:
+        async with listening(buffer=[(n, batch(10 + n, "abcd"[n])) for n in (0, 1, 3)]) as (_, index, _feed):
+            assert blocks(index) == {b"d"}
+            assert index.snapshot("a")["complete"] is False and index.snapshot("a")["trusted"]
+
+    asyncio.run(scenario())
+    assert "index is incomplete" in caplog.text
+
+
+def test_an_engine_that_does_not_answer_is_reported_once(caplog) -> None:
+    caplog.set_level("INFO", logger="gateway.kvevents")
+
+    async def scenario() -> None:
+        quick = Timing(quiet=0.05, answer=0.05, silence=0.2, retry=0.05, startup=2)
+        async with listening(quick, buffer=[(0, batch(10, "a"))]) as (engine, index, _):
+            engine.answers = False
+            await until(lambda: "does not replay" in caplog.text)
+            await asyncio.sleep(0.3)
+            assert not index.snapshot("a")["trusted"]
+            engine.answers = True
+            await until(lambda: "answers again" in caplog.text)
+            assert index.snapshot("a")["trusted"]
+
+    asyncio.run(scenario())
+    assert [r.levelname for r in caplog.records if r.name == "gateway.kvevents"] == ["WARNING", "INFO"]
+
+
+def test_a_batch_it_can_never_read_is_tried_less_and_less_often(caplog) -> None:
+    """Each try reads the engine's whole buffer again. Once one succeeds, the
+    next failure is a new one."""
+
+    def failures() -> int:
+        return sum("listener failed" in r.getMessage() for r in caplog.records)
+
+    async def scenario() -> None:
+        buffer = [(0, batch(10, "a")), (1, b"not a batch")]
+        patient = Timing(quiet=30, answer=1, retry=0.02, startup=0.1)
+        async with listening(patient, buffer=buffer) as (engine, index, _):
+            await until(lambda: failures() >= 6)
+            engine.buffer.pop()
+            await until(lambda: index.snapshot("a")["trusted"])
+            await engine.send(1, b"not a batch")
+            await until(lambda: failures() >= 7)
+            await until(lambda: index.snapshot("a")["trusted"], timeout=0.5)
+
+    asyncio.run(scenario())
+    times = [r.created for r in caplog.records if "listener failed" in r.getMessage()]
+    assert times[4] - times[3] > 3 * (times[1] - times[0])
 
 
 def test_a_batch_it_cannot_read_ends_the_trust_and_is_not_quoted(caplog) -> None:
@@ -305,13 +461,72 @@ def test_the_gateway_starts_the_feed_before_serving_and_closes_it() -> None:
 # --- benchmarks/event_recorder.py, which is this listener with a file
 
 
+FAST = Timing(quiet=0.2, answer=0.2, retry=0.05, startup=0.2)
+
+
+def test_batches_lost_before_a_restart_are_not_forgotten(tmp_path, capsys) -> None:
+    """The new process is complete, but the recording is not."""
+
+    async def scenario() -> bool:
+        with tempfile.TemporaryDirectory(prefix="kv", dir="/tmp") as directory:
+            engine = ScriptedEngine(directory)
+            engine.buffer = [(3, batch(13, "a"))]
+            task, stop = asyncio.create_task(engine.run()), asyncio.Event()
+            recording = asyncio.create_task(record({"a": engine.endpoint}, str(tmp_path / "f"), stop, FAST))
+            await until(lambda: (tmp_path / "f").exists() and (tmp_path / "f").read_text() != "")
+            engine.buffer = [(0, batch(50, "x"))]
+            await until(lambda: len((tmp_path / "f").read_text().splitlines()) == 2)
+            stop.set()
+            complete = await recording
+            task.cancel()
+            await asyncio.wait([task])
+            return complete
+
+    assert not asyncio.run(scenario())
+    assert "2 batches, 1 engine restarts, INCOMPLETE: the engine no longer had some batches" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "problem"),
+    [
+        # The new process no longer has its first batches, and the next number fits.
+        ([(0, b"a"), (1, b"b")], [(2, b"x"), (3, b"y")], "no longer had some batches"),
+        # One batch cannot be read, and then the engine is replaced.
+        ([(0, b"a"), (1, None)], [(0, b"x")], "a batch could not be read"),
+    ],
+    ids=["numbers-fit", "unreadable"],
+)
+def test_a_restart_does_not_hide_what_is_missing(tmp_path, capsys, first, second, problem: str) -> None:
+    def batches(start: float, given: list[tuple[int, bytes | None]]) -> list[tuple[int, bytes]]:
+        return [(n, b"junk" if b is None else batch(start + n, b.decode())) for n, b in given]
+
+    async def scenario() -> bool:
+        with tempfile.TemporaryDirectory(prefix="kv", dir="/tmp") as directory:
+            engine, out = ScriptedEngine(directory), tmp_path / "f"
+            engine.buffer = batches(10, first)
+            task, stop = asyncio.create_task(engine.run()), asyncio.Event()
+            recording = asyncio.create_task(record({"a": engine.endpoint}, str(out), stop, FAST))
+            await until(lambda: out.exists() and len(out.read_text().splitlines()) >= 2)
+            engine.buffer = batches(50, second)
+            last = second[-1][0]
+            await until(lambda: list(read_frames(out))[-1].payload == batch(50 + last, second[-1][1].decode()))
+            stop.set()
+            complete = await recording
+            task.cancel()
+            await asyncio.wait([task])
+            return complete
+
+    assert not asyncio.run(scenario())
+    assert problem in capsys.readouterr().out
+
+
 def test_a_recording_has_every_batch_once_and_in_order(tmp_path, capsys) -> None:
     async def scenario() -> bool:
         with tempfile.TemporaryDirectory(prefix="kv", dir="/tmp") as directory:
             engine = ScriptedEngine(directory)
             engine.buffer = [(n, batch(10 + n, "a")) for n in range(3)]
             task, stop = asyncio.create_task(engine.run()), asyncio.Event()
-            recording = asyncio.create_task(record({"a": engine.endpoint}, str(tmp_path / "f"), stop))
+            recording = asyncio.create_task(record({"a": engine.endpoint}, str(tmp_path / "f"), stop, FAST))
             await until(lambda: (tmp_path / "f").exists() and len((tmp_path / "f").read_text().splitlines()) == 3)
             engine.buffer += [(n, batch(10 + n, "a")) for n in range(3, 6)]
             await engine.send(*engine.buffer[5])  # 3 and 4 were lost
@@ -319,6 +534,7 @@ def test_a_recording_has_every_batch_once_and_in_order(tmp_path, capsys) -> None
             engine.buffer = [(n, batch(90 + n, "a")) for n in range(2)]
             await engine.send(*engine.buffer[1])
             await until(lambda: len((tmp_path / "f").read_text().splitlines()) == 8)
+            engine.buffer.append((2, batch(92, "a")))  # not sent live, so only a last check can find it
             stop.set()
             complete = await recording
             task.cancel()
@@ -326,21 +542,21 @@ def test_a_recording_has_every_batch_once_and_in_order(tmp_path, capsys) -> None
             return complete
 
     assert asyncio.run(scenario())
-    assert [f.seq for f in read_frames(tmp_path / "f")] == [0, 1, 2, 3, 4, 5, 0, 1]
+    assert [f.seq for f in read_frames(tmp_path / "f")] == [0, 1, 2, 3, 4, 5, 0, 1, 2]
     assert (tmp_path / "f").stat().st_mode & 0o777 == 0o600, "it contains prompts"
-    assert capsys.readouterr().out == "a: 8 batches, 1 engine restarts\n"
+    assert capsys.readouterr().out == "a: 9 batches, 1 engine restarts\n"
 
 
-@pytest.mark.parametrize(("first", "answers", "problem"), [(4, True, "no longer had"), (0, False, "were missing")])
+@pytest.mark.parametrize(
+    ("first", "answers", "problem"), [(4, True, "no longer had some batches"), (0, False, "were missing")]
+)
 def test_an_incomplete_recording_says_so(tmp_path, capsys, first: int, answers: bool, problem: str) -> None:
     async def scenario() -> bool:
         with tempfile.TemporaryDirectory(prefix="kv", dir="/tmp") as directory:
             engine = ScriptedEngine(directory)
             engine.buffer, engine.answers = [(first, batch(10, "a"))], answers
             task, stop = asyncio.create_task(engine.run()), asyncio.Event()
-            recording = asyncio.create_task(
-                record({"a": engine.endpoint}, str(tmp_path / "f"), stop, Timing(startup=0.2))
-            )
+            recording = asyncio.create_task(record({"a": engine.endpoint}, str(tmp_path / "f"), stop, FAST))
             await until(lambda: bool(engine.asked))
             await asyncio.sleep(0.05)
             stop.set()

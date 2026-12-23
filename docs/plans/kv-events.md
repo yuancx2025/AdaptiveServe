@@ -19,8 +19,8 @@ recorded traces, the decision gate, the GPU session and the report.
    the index holds exactly the blocks the mock's cache holds.
 3. With events off, routing decisions are the same as today and neither new
    package is imported.
-4. Routing stays under 1 ms at p99 with 32 KB prompts, and nothing holds the
-   event loop for 100 ms.
+4. Routing stays under 1 ms at p99 with 32 KB prompts on an idle machine, and
+   nothing holds the event loop for 100 ms.
 
 ## The three versions
 
@@ -107,7 +107,9 @@ its batches from 0 and keeps the last ones for replay.
 | An old number arrives with a newer timestamp, or the right number with an older one | Batches of two processes. Ask for a replay to see which one is there |
 | The replay starts too late to fill the gap | Clear the tree, mark it incomplete, continue from there |
 | No batch for 1 second | Ask again. This finds a lost last batch and an idle engine that restarted |
-| No answer for 5 seconds | Keep the tree but report nothing cached, until it answers |
+| The engine hangs up | The socket never reconnects, so it can only bring batches of one process. The next check finds what it missed, and opens a new one |
+| No answer for 5 seconds | Keep the tree but report nothing cached, until it answers. Say so once in the log |
+| A batch it cannot read | Clear the tree and start again, waiting twice as long after each failure |
 | A long replay | Pause every 8 batches, so streams keep moving |
 
 While a gap or a restart is being checked, the worker gets no credit from the
@@ -115,21 +117,20 @@ feed. Guesses about running requests still count.
 
 **Generations.** A worker's generation goes up when the listener finds a new
 engine process. That clears its tree and its in-flight guesses, because the new
-process has none of those prompts. Each request remembers the generation it was
-recorded in, and its release does nothing in a later one. Otherwise an old
-request that ends late would remove a new request's guess.
+process has none of those prompts. Each request remembers the
+generation it was recorded in, and its release does nothing in a later one.
+Otherwise an old request that ends late would remove a new request's guess.
 
 ### What changes in SW-0's code
 
 Matching needs the prompt's bytes, and `Prompt` carries only hashes. `read_prompt`
 will also keep the first 128 KiB when a feed is on. `pick()` takes them out again
-before the prompt goes into the request's `Selection`, so prompt text does not
-stay in memory for the length of a stream. `Selection` also carries the
-generation. The policies don't change.
+before the prompt goes into the request's `Selection`: the request body already
+has them. `Selection` also carries the generation. The policies don't change.
 
 ## What building it changed
 
-Three hostile reviews and the tests changed the design in these places:
+Hostile reviews and the tests changed the design in these places:
 
 - **Announced again is not cached twice.** Any client can make vLLM announce the
   blocks its request reuses. Counting those as copies kept evicted blocks for
@@ -140,6 +141,15 @@ Three hostile reviews and the tests changed the design in these places:
 - **The right number is not enough.** A waiting batch of the old process can have
   just the number we expect, and after an unanswered question the first number we
   hear proves nothing. Both now ask for a replay.
+- **One socket hears one process.** An engine that was back within a second could
+  send just the number we expected. Watching for lost connections fixed that, but
+  ZeroMQ blocks its only network thread when nobody reads those events, and after
+  half an hour that froze the gateway. A socket that never reconnects needs no
+  watching.
+- **A silent feed must be loud.** Without events every request still works, so a
+  wrong address looked like a gateway that found no matches. It is now in the log.
+- **Addresses have no host names.** ZeroMQ looks them up on the one thread that
+  serves every worker, and one slow answer silenced all of them.
 - **No receive limit is needed.** vLLM's side keeps what a slow listener has not
   read yet.
 
@@ -178,7 +188,7 @@ that are hard to force on the real one, and for cost:
 | Engine restarts under steady load | Noticed after 0.05 s |
 | Replay of 10,000 batches | 0.46 s in total. Holds the loop for 9 ms, or 418 ms without the pauses |
 
-**Not tested yet:** generations and late releases, the 5-second rule for a silent
+**The prototypes did not test** (EV-1, EV-4 and CPU-1 did later): generations and late releases, the 5-second rule for a silent
 engine, giving no credit during a check, and real vLLM with many requests at once.
 
 Three first ideas failed, and the design above avoids them:
@@ -197,15 +207,15 @@ Three first ideas failed, and the design above avoids them:
   request reuses it. A popular prefix is announced once, early. In the prototype,
   a replay that missed the beginning knew 0 of the 960 blocks of the 20 most used
   prefixes.
-  - We set `buffer_steps` to 100,000. At 0.9 to 1.5 KB per batch that is roughly
-    90 to 150 MB per replica. Real vLLM sent 1.5 batches per request, so at 13
-    req/s on two replicas that lasts about 3 hours, and the default of 10,000
-    about 17 minutes.
+  - We set `buffer_steps` to 100,000. On real vLLM a batch had 0.9 to 4 KB,
+    depending on the workload, so a full buffer takes 90 to 400 MB per replica.
+    With 1.1 to 1.7 batches per request, at 13 req/s on two replicas, it lasts 2.5
+    to 4 hours. The default of 10,000 lasts 15 to 24 minutes.
   - On real vLLM, a gateway that restarted with only the last 300 batches missed
     the prefix for half of all requests, and did not recover. V0 recovers in 10
     seconds.
   - `/debug/workers` shows `complete: false` when it happens. A benchmark run
-    with an incomplete worker is not valid.
+    is valid only if every worker was `trusted` and `complete` throughout.
 - **Chat requests still match nothing.** The gateway cannot read them, as today.
   Their blocks do appear in the index, so evictions they cause are seen.
 - **A match can be too long, nearly always by one block.** The engine compares
@@ -303,7 +313,9 @@ mistake cannot affect traffic.
 - [x] **Live:** a new `verify` feature file. `/debug/workers` shows blocks,
       `complete`, the generation, the last number, and the age of the last event.
 - [x] **Perf:** routing p99 under 1 ms with 32 KB prompts and all three views on.
-      It is 0.37 ms on a laptop, and 0.33 ms for V3 alone.
+      On an idle laptop it is 0.37 ms, and 0.33 ms for V3 alone. **Next to two busy
+      vLLM engines it was 1.1 to 2.3 ms** (p50 0.25 to 0.42 ms) in the 12 recorded
+      runs, with 11 to 24 KB prompts, so GPU-6 has to check it again.
 
 ### EV-5: Route on events
 

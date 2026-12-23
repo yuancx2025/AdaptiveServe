@@ -164,6 +164,7 @@ def read_frames(path: str | Path) -> Iterator[Frame]:
 # there does not suspend. So every loop here gives the event loop back this often.
 _YIELD_EVERY_BATCHES = 8
 _END_OF_REPLAY = -1
+_LONGEST_RETRY = 60.0  # seconds
 
 
 @dataclass(frozen=True)
@@ -181,7 +182,7 @@ class Timing:
     quiet: float = 1.0  # without a batch, ask whether we missed the last one
     answer: float = 2.0  # how long to wait for each part of a replay
     silence: float = 5.0  # without a word from the engine, stop believing what it said before
-    retry: float = 1.0  # after a listener failed
+    retry: float = 1.0  # after a listener failed; doubles while it keeps failing
     startup: float = 5.0  # how long start() waits for the first replays
 
 
@@ -197,7 +198,8 @@ class EventFeed:
         log: logging.Logger | None = None,
         tap: Callable[[Frame], None] | None = None,
     ) -> None:
-        """tap gets every batch that is applied, once and in order."""
+        """tap gets every batch that is applied, in order. After a failure it
+        gets those that the engine still has again."""
         self.index = index
         self.timing = timing
         self.log = log or logging.getLogger("gateway.kvevents")
@@ -235,7 +237,8 @@ class _Listener:
     last, the tree is what the engine has. Any doubt is settled in one way, by
     _catch_up(): ask for a replay that starts with the last batch we hold. If
     that batch comes back as it was, the same process is there and what follows
-    fills the gap. If not, the engine was restarted."""
+    fills the gap. If not, the engine was restarted. Until the answer is
+    complete, the worker is not trusted."""
 
     def __init__(self, feed: EventFeed, context: zmq.asyncio.Context, worker_id: str, endpoint: Endpoint) -> None:
         self.worker_id = worker_id
@@ -247,7 +250,8 @@ class _Listener:
         self._last_at = 0.0  # when the engine published that one
         self._heard = time.monotonic()
         self._agreed = False  # the last check was answered
-        self._received = self._replays = 0
+        self._silent = False  # we said in the log that it does not answer
+        self._received = self._replays = self._failures = 0
 
     async def run(self) -> None:
         while True:
@@ -256,13 +260,20 @@ class _Listener:
             except Exception as e:
                 # An index that is no longer updated is worse than none.
                 self._start_over()
+                pause = min(self._timing.retry * 2**self._failures, _LONGEST_RETRY)
+                self._failures = min(self._failures + 1, 10)  # more would only overflow
                 # Others (a KeyError, say) can quote a token or a hash.
                 error = str(e) if isinstance(e, NotABatch | zmq.ZMQError | OSError) else type(e).__name__
                 self._log.error("cache event listener failed, starting again", extra=self._about(error=error))
-                await asyncio.sleep(self._timing.retry)
+                await asyncio.sleep(pause)
 
     async def _listen(self) -> None:
+        """Returns when this connection no longer tells everything.
+
+        It never reconnects by itself. So all it ever brings is from one engine
+        process, and after a restart it is silent instead of misleading."""
         with self._socket(zmq.SUB) as events:
+            events.set(zmq.RECONNECT_IVL, -1)
             events.subscribe(b"")
             events.connect(self._endpoint.events)
             await self._catch_up()
@@ -271,9 +282,12 @@ class _Listener:
                     async with asyncio.timeout(self._timing.quiet):
                         _, number, payload = await events.recv_multipart()
                 except TimeoutError:
-                    # Nothing would tell us that the last batch was lost, or
-                    # that an idle engine was restarted.
+                    # Nothing happened, or the last batch was lost, or the
+                    # engine hung up. Only asking can tell.
+                    before = self._agreed, self._last
                     await self._catch_up()
+                    if (self._agreed, self._last) != before:
+                        return
                     continue
                 seq, batch = int.from_bytes(number, "big"), read_batch(payload)
                 await self._breathe()
@@ -284,16 +298,21 @@ class _Listener:
                     pass  # the replay brought it first
                 else:
                     # We missed some. Or an old number comes with a new time,
-                    # or the right number with an old one: batches of two
-                    # processes, and only the replay can tell which one is there.
+                    # or the right number with an old one: this connection and
+                    # the replay reached different processes.
                     self._index.trust(self.worker_id, False)
-                    await self._catch_up()
+                    if await self._catch_up():
+                        return
 
-    async def _catch_up(self) -> None:
+    async def _catch_up(self) -> bool:
+        """Whether that led to another engine process."""
+        replaced = False
         while not await self._replay():
+            replaced = True
             self._index.restarted(self.worker_id)
             self._start_over()
             self._log.warning("engine restarted, reading its cache events from the start", extra=self._about())
+        return replaced
 
     async def _replay(self) -> bool:
         """Applies what we miss. False if another process answered."""
@@ -312,31 +331,31 @@ class _Listener:
                 self._heard = time.monotonic()
                 seq = int.from_bytes(number, "big", signed=True)
                 await self._breathe()
-                if first:
+                if not first:
+                    lost = seq > self._next
+                elif self._last is None:
+                    lost = seq > 0
+                    self._index.note(self.worker_id, complete=True)
+                elif seq == self._next - 1 and payload == self._last:
                     first = False
-                    if self._last is None:
-                        lost = seq > 0
-                    elif seq == self._next - 1 and payload == self._last:
-                        continue
-                    elif seq >= self._next:
-                        lost = True
-                    else:
-                        return False
-                    if lost:
-                        # The engine no longer holds what came before. Blocks
-                        # it stored then and still has stay unknown to us.
-                        self._start_over()
-                        self._index.note(self.worker_id, complete=False)
-                        self._log.warning("cache events lost, the index is incomplete", extra=self._about(first=seq))
-                    elif self._last is None:
-                        self._index.note(self.worker_id, complete=True)
+                    continue
+                elif seq < self._next:
+                    return False
+                else:
+                    lost = True
+                first = False
+                if lost:
+                    # The engine does not have these any more. Blocks it stored
+                    # then and still has stay unknown to us, and we cannot know
+                    # what it evicted.
+                    self._start_over()
+                    self._index.note(self.worker_id, complete=False)
+                    self._log.warning("cache events lost, the index is incomplete", extra=self._about(first=seq))
                 if seq == _END_OF_REPLAY:
-                    self._agreed = True
-                    self._index.trust(self.worker_id, True)
-                    self._index.note(self.worker_id, replays=self._replays)
-                    self.caught_up.set()
+                    self._answered()
                     return True
                 if seq >= self._next:
+                    self._index.trust(self.worker_id, False)
                     self._apply(seq, payload, read_batch(payload))
 
     def _socket(self, kind: int) -> zmq.asyncio.Socket:
@@ -358,10 +377,23 @@ class _Listener:
         self._index.trust(self.worker_id, False)
         self._index.clear(self.worker_id)
 
+    def _answered(self) -> None:
+        self._agreed, self._failures = True, 0
+        self._index.trust(self.worker_id, True)
+        self._index.note(self.worker_id, replays=self._replays)
+        self.caught_up.set()
+        if self._silent:
+            self._silent = False
+            self._log.info("the engine answers again, its cache events count", extra=self._about())
+
     def _no_answer(self) -> None:
         self._agreed = False
-        if time.monotonic() - self._heard > self._timing.silence:
-            self._index.trust(self.worker_id, False)
+        if time.monotonic() - self._heard <= self._timing.silence:
+            return
+        self._index.trust(self.worker_id, False)
+        if not self._silent:
+            self._silent = True
+            self._log.warning("the engine does not replay its cache events, it counts as empty", extra=self._about())
 
     async def _breathe(self) -> None:
         self._received += 1

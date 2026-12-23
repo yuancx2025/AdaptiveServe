@@ -168,6 +168,7 @@ class ObservedIndex:
         """Another engine process answers for this worker. Whatever was cached
         or assumed about the old one is void: see generation()."""
         self.clear(worker_id)
+        self._workers[worker_id].notes.clear()
         self._workers[worker_id].generation += 1
 
     def generation(self, worker_id: str) -> int:
@@ -176,8 +177,9 @@ class ObservedIndex:
         return self._workers[worker_id].generation
 
     def trust(self, worker_id: str, trusted: bool) -> None:
-        """Whether the events so far are known to be the whole story. Until they
-        are, and whenever that is in doubt, match() answers 0."""
+        """Whether we have heard everything the engine still had to tell. While
+        that is in doubt, match() answers 0. What it no longer had when we asked
+        is another matter: then the tree is right, but not complete."""
         self._workers[worker_id].trusted = trusted
 
     def note(self, worker_id: str, **notes: Any) -> None:

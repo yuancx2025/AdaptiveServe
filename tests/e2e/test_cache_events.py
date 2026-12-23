@@ -8,6 +8,7 @@ other threads, so that is compared only once nothing changes any more.
 from __future__ import annotations
 
 import logging
+import sys
 import tempfile
 from collections.abc import Iterator
 from contextlib import ExitStack
@@ -17,6 +18,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from gateway import __main__ as gateway_main
 from gateway.app import build_app
 from gateway.cacheview import CacheView
 from gateway.health import HealthMonitor
@@ -202,11 +204,10 @@ def test_batches_that_arrive_twice_or_late_change_nothing(engines, gateway) -> N
 
 @pytest.mark.parametrize("traffic", [False, True], ids=["idle", "busy"])
 def test_a_restarted_engine_starts_a_new_generation(engines, gateway, caplog, traffic: bool) -> None:
-    """Its batches are numbered from 0 again. An idle one says nothing at all,
-    so the listener has to ask."""
+    """Its batches are numbered from 0 again. The old connection stays silent,
+    whatever the new process sends, so the listener has to ask."""
     up = engines("a")
-    # With traffic, only the numbers and times of the new batches can tell.
-    gw = gateway(up, timing=Timing(quiet=30) if traffic else FAST)
+    gw = gateway(up)
     for letters in ("abcd", "efgh", "ijkl"):
         up["a"].ask(letters)
     wait_for(lambda: gw.holds_what(up["a"]))
@@ -216,7 +217,7 @@ def test_a_restarted_engine_starts_a_new_generation(engines, gateway, caplog, tr
     new_prompts = (f"{n:04d}" for n in range(1000))
 
     def noticed() -> bool:
-        if traffic:  # what is sent before the socket has connected again goes unheard
+        if traffic:
             up["a"].ask(next(new_prompts))
         return gw.feed_of("a")["generation"] == 1
 
@@ -273,6 +274,27 @@ def test_a_restarted_gateway_catches_up(engines, gateway) -> None:
     assert all(second.holds_what(e) for e in up.values())
     where = {i for i, w in first.workers().items() if w["prefix"]["matched_bytes"] or w["feed"]["blocks"] == 8}
     assert where, "one of them got two of the prompts"
+
+
+def test_the_command_line_leads_to_a_running_feed(engines, serve, monkeypatch) -> None:
+    """From the flags to an index that follows the right worker."""
+    up, apps = engines("a", "b"), []
+    monkeypatch.setattr(gateway_main, "configure_logging", lambda component: None)
+    monkeypatch.setattr(gateway_main.uvicorn, "run", lambda app, **kw: apps.append(app))
+    args = ["--policy", "prefix-aware", "--index-feed", "events", "--index-tokenizer", "mockworker/tokenizer.json"]
+    for i, e in up.items():
+        args += ["--worker", f"{i}={e.url}", "--worker-events", f"{i}={e.endpoint.events},{e.endpoint.replay}"]
+    monkeypatch.setattr(sys, "argv", ["gateway", *args])
+    gateway_main.main()
+    url = serve(apps[0])
+    up["b"].ask("pppp")
+
+    def feeds() -> dict[str, tuple[bool, int]]:
+        workers = httpx.get(url + "/debug/workers", trust_env=False).json()["workers"]
+        return {w["id"]: (w["feed"]["trusted"], w["feed"]["blocks"]) for w in workers}
+
+    wait_for(lambda: feeds() == {"a": (True, 0), "b": (True, 4)})
+    assert post(url, "ppppz").headers["x-worker-id"] == "b"
 
 
 # --- Routing on events

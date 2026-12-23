@@ -199,7 +199,7 @@ events_dir() {
 # kv_events_config REPLICA: the value of vLLM's --kv-events-config. The buffer
 # is ten times vLLM's default. A gateway that restarts can only learn about
 # blocks whose events are still in it, and the most used prefixes are the
-# oldest. It takes about 90 to 150 MB of memory per replica.
+# oldest. Full, it takes about 90 to 400 MB of memory per replica.
 #   start_vllm "$PORT_A" a.log "$GPU_A" --kv-events-config "$(kv_events_config replica-a)"
 kv_events_config() {
   local socket="ipc://${EVENTS_DIR:?call events_dir first}/$1"

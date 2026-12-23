@@ -102,9 +102,11 @@ def parse_events(text: str) -> tuple[str, tuple[str, str]]:
     worker_id, _, addresses = text.partition("=")
     events, _, replay = addresses.partition(",")
     for address in (events, replay):
-        if not re.fullmatch(r"(ipc://.+|tcp://[^*]+:\d+)", address):
+        # No host names: ZeroMQ looks them up on the one thread that serves
+        # every worker, so a slow answer would silence all of them.
+        if not re.fullmatch(r"ipc://.+|tcp://\d+(\.\d+){3}:\d+", address):
             raise argparse.ArgumentTypeError(
-                "expected ID=EVENTS,REPLAY with two addresses to connect to, ipc://PATH or tcp://HOST:PORT"
+                "expected ID=EVENTS,REPLAY with two addresses to connect to, ipc://PATH or tcp://IPV4:PORT"
             )
         if address.startswith("ipc://") and len(address.removeprefix("ipc://").encode()) > MAX_SOCKET_PATH:
             raise argparse.ArgumentTypeError(f"socket paths can have at most {MAX_SOCKET_PATH} bytes")
@@ -133,6 +135,9 @@ def build_index(
     elif speculation is None and args.prefix_index_bytes:
         speculation = "lru"
     views = [*([] if speculation is None else [(args.index_feed, speculation)]), *args.index_shadow]
+    if ("events", "lru") in views:
+        flag = "--index-shadow events/lru" if ("events", "lru") in args.index_shadow else "--index-speculation lru"
+        ap.error(f"{flag} is not possible with events: a guess that outlives its request would hide evictions")
     if any(s == "lru" for _, s in views) and not args.prefix_index_bytes:
         flag = "--index-speculation lru" if speculation == "lru" else "--index-shadow none/lru"
         ap.error(f"{flag} needs --prefix-index-bytes")
@@ -140,8 +145,8 @@ def build_index(
         ap.error(f"--prefix-index-bytes has no effect with --index-speculation {speculation}")
     if args.policy in NEEDS_INDEX and speculation is None:
         ap.error(
-            f"--policy {args.policy} needs --prefix-index-bytes (a replica's KV cache size in tokens, times 4)"
-            ", --index-speculation or --index-feed"
+            f"--policy {args.policy} needs --prefix-index-bytes (a replica's KV cache size in tokens, times the"
+            " bytes per token of your text), --index-speculation or --index-feed"
         )
     if len(set(args.index_shadow)) < len(args.index_shadow):
         ap.error("the same --index-shadow is given twice")
@@ -150,6 +155,8 @@ def build_index(
     if any(f == "events" for f, _ in views):
         if sorted(i for i, _ in args.worker_events) != sorted(ids):
             ap.error("cache events need exactly one --worker-events for each --worker")
+        if len({address for pair in endpoints.values() for address in pair}) < 2 * len(endpoints):
+            ap.error("--worker-events has the same address twice")
         if args.index_tokenizer is None:
             ap.error("cache events need --index-tokenizer (the model's tokenizer.json)")
         try:
@@ -195,7 +202,8 @@ def main() -> None:
         default=0,
         metavar="N",
         help="track which prompts each --worker probably has cached, up to N bytes of prompt per worker:\n"
-        "its KV cache size in tokens, times about 4 (0 = off; prefix policies need it)",
+        "its KV cache size in tokens, times the bytes per token of your text, about 4 for English\n"
+        "(0 = off; prefix policies need this, --index-speculation or --index-feed)",
     )
     ap.add_argument(
         "--index-feed",
@@ -227,7 +235,7 @@ def main() -> None:
         default=[],
         metavar="ID=EVENTS,REPLAY",
         help="where a --worker publishes its cache events: vLLM's --kv-events-config endpoint and\n"
-        "replay_endpoint, as ipc://PATH or tcp://HOST:PORT (repeat for each worker)",
+        "replay_endpoint, as ipc://PATH or tcp://IPV4:PORT (repeat for each worker)",
     )
     ap.add_argument(
         "--index-tokenizer",

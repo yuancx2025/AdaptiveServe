@@ -156,7 +156,7 @@ EVENTS = [
     "--worker-events",
     "a=ipc:///tmp/a.pub,ipc:///tmp/a.rep",
     "--worker-events",
-    "b=tcp://127.0.0.1:1,tcp://[::1]:2",
+    "b=tcp://127.0.0.1:1,tcp://127.0.0.1:2",
 ]
 
 
@@ -191,6 +191,19 @@ def fails(monkeypatch, capsys, args: list[str]) -> str:
         ([*ROUTED, *EVENTS], "no effect without a view that uses events"),
         ([*ROUTED, "--worker-events", "a=ipc:///tmp/a.pub"], "expected ID=EVENTS,REPLAY"),
         ([*ROUTED, "--worker-events", "a=tcp://*:5557,tcp://*:5558"], "expected ID=EVENTS,REPLAY"),
+        ([*ROUTED, "--worker-events", "a=tcp://gpu-1:5557,tcp://gpu-1:5558"], "tcp://IPV4:PORT"),
+        ([*ROUTED, "--index-shadow", "events/lru"], "--index-shadow events/lru is not possible"),
+        (
+            [
+                *ROUTED,
+                "--index-shadow",
+                "events/none",
+                *EVENTS[:2],
+                "--worker-events",
+                "b=ipc:///tmp/a.pub,ipc:///tmp/b",
+            ],
+            "the same address twice",
+        ),
         ([*ROUTED, "--worker-events", f"a=ipc:///tmp/a,ipc:///{'x' * 103}"], "at most 103 bytes"),
     ],
 )
@@ -200,7 +213,7 @@ def test_bad_event_settings_exit_before_listening(monkeypatch, capsys, args, pro
 
 def test_events_with_a_speculation_that_hides_evictions_are_refused(monkeypatch, capsys, tokenizer) -> None:
     args = [*ROUTED, *EVENTS, *tokenizer, "--index-shadow", "events/lru", "--prefix-index-bytes", "4096"]
-    assert "lru cannot be combined with a feed" in fails(monkeypatch, capsys, args)
+    assert "--index-shadow events/lru is not possible with events" in fails(monkeypatch, capsys, args)
 
 
 def test_events_need_no_size_and_assume_prompts_in_flight(monkeypatch, caplog, tokenizer) -> None:
@@ -239,7 +252,7 @@ def test_bad_feed_settings_exit_before_listening(monkeypatch, capsys, args, prob
 def test_routing_on_events_refuses_lru(monkeypatch, capsys, tokenizer) -> None:
     lru = ["--index-speculation", "lru", "--prefix-index-bytes", "4096"]
     error = fails(monkeypatch, capsys, [*ROUTED, "--index-feed", "events", *EVENTS, *tokenizer, *lru])
-    assert "lru cannot be combined with a feed" in error
+    assert "--index-speculation lru is not possible with events" in error
 
 
 def test_an_unusable_tokenizer_exits_before_listening(monkeypatch, capsys, tmp_path) -> None:

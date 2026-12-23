@@ -499,13 +499,15 @@ def test_a_shadow_view_that_fails_is_switched_off_and_costs_nothing(caplog, brok
     def fail(*args: object) -> None:
         raise RuntimeError("secret prompt")
 
-    setattr(r.shadows[0], broken, fail)
+    setattr(r.shadows[1], broken, fail)
     s = pick(r, "pppp")
+    assert s.shadow is not None and {"events/in-flight", "none/in-flight"} <= s.shadow.keys(), "the others go on"
     finish(r, s)
+    assert r.snapshot()["workers"][0]["shadow"]["none/in-flight"]["indexed_blocks"] == 0
     assert s.worker.id == "a" and r.registry.states[0].in_flight == 0
-    assert r.snapshot()["shadows"] == ["events/none", "none/in-flight"]
+    assert r.snapshot()["shadows"] == ["events/in-flight", "none/in-flight"]
     [record] = [x for x in caplog.records if x.name == "gateway.router"]
-    assert record.fields == {"view": "events/in-flight", "error": "RuntimeError"}  # type: ignore[attr-defined]
+    assert record.fields == {"view": "events/none", "error": "RuntimeError"}  # type: ignore[attr-defined]
 
 
 def test_shadow_views_work_without_a_routing_view() -> None:
@@ -515,8 +517,32 @@ def test_shadow_views_work_without_a_routing_view() -> None:
     r = Router(reg, "least-request", shadows=[CacheView(["a"], "in-flight", feed=ix)])
     s = pick(r, "pppp")
     assert s.prompt_bytes is None and s.shadow == {"events/in-flight": {"matched_bytes": 0, "worker": "a"}}
+    again = pick(r, "pppp")
+    assert again.shadow == {"events/in-flight": {"matched_bytes": 4 * BLOCK_BYTES, "worker": "a"}}
+    finish(r, again)
     finish(r, s)
     assert r.snapshot()["workers"][0]["shadow"]["events/in-flight"]["indexed_blocks"] == 0
+
+
+def test_an_lru_shadow_forgets_a_worker_that_went_down() -> None:
+    """As the routing view does (docs/decisions/0006)."""
+    reg = Registry([Worker("a", httpx.URL("http://a"))])
+    reg.record_probe("a", True, "test")
+    r = Router(reg, "least-request", shadows=[CacheView(["a"], "lru", 100 * BLOCK_BYTES)])
+    finish(r, pick(r, "pppp"))
+    for ok in (False, False, False, True):
+        reg.record_probe("a", ok, "test")
+    assert pick(r, "pppp").shadow == {"none/lru": {"matched_bytes": 0, "worker": "a"}}
+
+
+def test_the_snapshot_shows_each_workers_own_feed() -> None:
+    ix = letters_index()
+    r = shadowed(ix)
+    cache(ix, "pppp", worker="b")
+    assert [w["feed"]["blocks"] for w in r.snapshot()["workers"]] == [0, 4]
+    ix.note("b", last_seq=7)
+    ix.restarted("b")
+    assert "last_seq" not in r.snapshot()["workers"][1]["feed"], "that was the old process"
 
 
 def test_views_must_share_one_feed() -> None:

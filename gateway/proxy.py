@@ -71,7 +71,7 @@ class Selection:
     shadow: dict[str, dict[str, Any]] | None = None
     # Set by a picker with a prefix index, which gets it back on release.
     # Never log it: its block keys are derived from the prompt's text. The
-    # text itself is left out, or it would stay in memory as long as the stream.
+    # text itself is left out: the request body already has it.
     prompt: Prompt | None = field(default=None, repr=False)
     generation: int = 0  # the worker's engine process when the prompt was recorded
 

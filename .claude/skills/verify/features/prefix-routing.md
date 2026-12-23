@@ -16,7 +16,7 @@ A gateway started with `--policy prefix-aware --prefix-index-bytes N` sends a `/
 
 ## How to get to it (user POV)
 
-- Start the gateway with `--policy prefix-aware` or `--policy prefix-hash`. Set `--prefix-index-bytes` to about four times a mock replica's KV cache size in tokens, send completions that share a long beginning, and read `X-Worker-ID`.
+- Start the gateway with `--policy prefix-aware` or `--policy prefix-hash`. Set `--prefix-index-bytes` to a mock replica's KV cache size in tokens times 4, the mock's bytes per token, send completions that share a long beginning, and read `X-Worker-ID`.
 
 ## Driving it with verify.sh + curl
 

@@ -28,22 +28,32 @@ from gateway.kvevents import Endpoint, EventFeed, Frame, Timing, frame_line
 from gateway.observed import ObservedIndex
 
 
-async def record(
-    endpoints: dict[str, Endpoint], out: str, stop: asyncio.Event, timing: Timing | None = None
-) -> bool:
+async def record(endpoints: dict[str, Endpoint], out: str, stop: asyncio.Event, timing: Timing | None = None) -> bool:
     """Records until `stop` is set. True if nothing is missing."""
     # Without token bytes the index stays empty: here only the listener matters.
     index, batches = ObservedIndex(endpoints, {}), Counter[str]()
+    expected = Counter[tuple[str, int]]()  # the next number of each engine process
+    lost, failed = set[str](), set[str]()
+    timing = timing or Timing()
     fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with open(fd, "w", buffering=1) as f:
 
         def write(frame: Frame) -> None:
             f.write(frame_line(frame))
             batches[frame.worker] += 1
+            # Noted here and not at the end, when a later process may be fine.
+            if not index.snapshot(frame.worker)["complete"]:
+                lost.add(frame.worker)
+            process = frame.worker, index.generation(frame.worker)
+            if frame.seq < expected[process]:
+                failed.add(frame.worker)  # the listener had to start again
+            expected[process] = frame.seq + 1
 
-        feed = EventFeed(index, endpoints, timing or Timing(), tap=write)
+        feed = EventFeed(index, endpoints, timing, tap=write)
         await feed.start()
         await stop.wait()
+        # For the batches on their way, and one check that none was lost.
+        await asyncio.sleep(1.5 * timing.quiet)
         # Checked before the listener stops: whether its last question to the
         # engine was answered, and nothing before it is missing.
         states = {worker: index.snapshot(worker) for worker in endpoints}
@@ -53,8 +63,10 @@ async def record(
         problem = ""
         if not state["trusted"]:
             problem = ", INCOMPLETE: stopped while batches were missing"
-        elif not state.get("complete"):
-            problem = ", INCOMPLETE: the engine no longer had the first batches"
+        elif worker in failed:
+            problem = ", INCOMPLETE: a batch could not be read, and some are here twice"
+        elif worker in lost:
+            problem = ", INCOMPLETE: the engine no longer had some batches"
         complete &= not problem
         print(f"{worker}: {batches[worker]} batches, {state['generation']} engine restarts{problem}", flush=True)
     return complete

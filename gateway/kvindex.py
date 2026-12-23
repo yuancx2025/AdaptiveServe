@@ -128,7 +128,7 @@ class InFlightIndex(NoIndex):
     keys of an older one are dropped, and its requests, which can end long
     after, release nothing."""
 
-    def __init__(self, worker_ids: Iterable[str], generation: Callable[[str], int] = lambda worker_id: 0) -> None:
+    def __init__(self, worker_ids: Iterable[str], generation: Callable[[str], int]) -> None:
         self._generation = generation
         self._workers = {i: (generation(i), Counter[bytes]()) for i in worker_ids}
 
