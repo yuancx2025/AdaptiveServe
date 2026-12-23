@@ -11,3 +11,8 @@
 
 Rules: one directory per run, never edited after it is committed; label mock
 (CPU) runs as simulated; keep failed and negative runs too, with a note.
+
+Exception to "never edited": on December 23, 2026 the cluster storage root in
+vLLM's `model_name` label was replaced with `<path>` in the 12
+`vllm-metrics-*.txt` files of the three `w4-main-*` runs, because the sanitizer
+had missed it. No metric value, timestamp or other label changed.
