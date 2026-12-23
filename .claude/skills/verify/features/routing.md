@@ -5,6 +5,7 @@ A gateway started with several `--worker` flags spreads requests over them. A pr
 ## Sub-features
 
 - `in_flight_at_selection` is the chosen worker's count just before this request reserves a slot. `routing_duration_ms` measures the synchronous picker call, including the reservation, when selection is attempted.
+- `routed_at` and `released_at` are when the worker was picked and when its slot was freed, in Unix seconds from one clock, so `routed_at <= released_at`. A request that never got a worker has neither.
 - `worker-id-per-request` names the serving worker (`mock-a` or `mock-b`) in `X-Worker-ID`.
 - `idle-turns` alternates workers for requests sent one at a time.
 - `burst-balance` splits requests that are open at the same time evenly.

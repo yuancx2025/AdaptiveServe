@@ -21,7 +21,12 @@ def test_stream_format(mock_url: str) -> None:
         events = [line.removeprefix("data: ") for line in r.iter_lines() if line.startswith("data: ")]
     # 4 tokens + 1 usage chunk + [DONE]
     assert len(events) == 6 and events[5] == "[DONE]", events
-    assert json.loads(events[4])["usage"]["completion_tokens"] == 4
+    assert json.loads(events[4])["usage"] == {
+        "prompt_tokens": 0,
+        "completion_tokens": 4,
+        "total_tokens": 4,
+        "prompt_tokens_details": {"cached_tokens": 0},
+    }
 
 
 def test_non_streaming_chat(mock_url: str) -> None:
@@ -31,8 +36,9 @@ def test_non_streaming_chat(mock_url: str) -> None:
     assert out["choices"][0]["message"]["content"] == " tok0 tok1 tok2"
 
 
-def test_bad_json(mock_url: str) -> None:
-    r = httpx.post(mock_url + "/v1/completions", content=b"{", trust_env=False)
+@pytest.mark.parametrize("body", [b"{", b"[" * 100_000], ids=["cut short", "nested too deeply"])
+def test_bad_json(mock_url: str, body: bytes) -> None:
+    r = httpx.post(mock_url + "/v1/completions", content=body, trust_env=False)
     assert r.status_code == 400
 
 
@@ -115,3 +121,20 @@ def test_cached_prompt_starts_sooner_and_is_counted(serve) -> None:
     assert post("/reset_prefix_cache").json() == {"success": True}
     post("/v1/completions", body)
     assert counters()["vllm:prefix_cache_hits_total"] == 192
+
+
+@pytest.mark.parametrize("cache_blocks", [0, 100])
+def test_usage_says_how_much_of_the_prompt_was_cached(serve, cache_blocks: int) -> None:
+    """In the tokens of the cache, 4 bytes each, as vLLM does with --enable-prompt-tokens-details."""
+    url = serve(Server(Config(ttft=0, itl=0, cache_blocks=cache_blocks)))
+    body = {"prompt": prompt("a", "b").decode(), "max_tokens": 5}
+
+    def usage(path: str, body: dict) -> dict:
+        return httpx.post(url + path, json=body, trust_env=False).json()["usage"]
+
+    cold = {"prompt_tokens": 129, "completion_tokens": 5, "total_tokens": 134}
+    assert usage("/v1/completions", body) == {**cold, "prompt_tokens_details": {"cached_tokens": 0}}
+    cached = 128 if cache_blocks else 0
+    assert usage("/v1/completions", body) == {**cold, "prompt_tokens_details": {"cached_tokens": cached}}
+    chat = {"messages": [{"role": "user", "content": "x" * 1000}], "max_tokens": 1}
+    assert usage("/v1/chat/completions", chat)["prompt_tokens"] > 250

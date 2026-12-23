@@ -27,9 +27,24 @@ def main() -> None:
     ap.add_argument(
         "--prefill-per-block", type=parse_duration, default=0.0, help="extra TTFT per uncached block of the prompt"
     )
+    ap.add_argument(
+        "--kv-events", metavar="ADDRESS", default="", help="publish cache events here: ipc://PATH or tcp://*:PORT"
+    )
+    ap.add_argument(
+        "--kv-events-replay", metavar="ADDRESS", default="", help="answer requests for past cache events here"
+    )
+    ap.add_argument(
+        "--kv-events-buffer", metavar="N", type=int, default=cfg.kv_events_buffer, help="past batches to keep"
+    )
     args = ap.parse_args()
     if args.cache_blocks < 0:
         ap.error("--cache-blocks must not be negative")
+    if args.kv_events and not args.cache_blocks:
+        ap.error("--kv-events needs --cache-blocks: without a cache there are no events")
+    if args.kv_events_replay and not args.kv_events:
+        ap.error("--kv-events-replay needs --kv-events")
+    if args.kv_events_buffer < 1:
+        ap.error("--kv-events-buffer must be at least 1")
 
     cfg = Config(
         model=args.model,
@@ -39,18 +54,28 @@ def main() -> None:
         fail_after=args.fail_after,
         cache_blocks=args.cache_blocks,
         prefill_per_block=args.prefill_per_block,
+        kv_events=args.kv_events,
+        kv_events_replay=args.kv_events_replay,
+        kv_events_buffer=args.kv_events_buffer,
     )
-    configure_logging("mockworker")
     log = logging.getLogger("mockworker")
+    server = Server(cfg, log)
+    try:
+        server.start()
+    except ImportError as e:
+        ap.error(f"--kv-events needs pyzmq and msgspec (uv sync --group events): {e}")
+    except ValueError as e:
+        ap.error(str(e))
+    configure_logging("mockworker")
     host, port = args.listen
     log.info("listening", extra={"fields": {"addr": f"{host}:{port}", "ttft_s": cfg.ttft, "itl_s": cfg.itl}})
     uvicorn.run(
-        Server(cfg, log),
+        server,
         host=host,
         port=port,
         log_config=None,  # keep our JSON logging
         access_log=False,
-        lifespan="off",
+        lifespan="on",
         timeout_graceful_shutdown=10,
     )
 

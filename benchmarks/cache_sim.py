@@ -4,6 +4,7 @@
     uv run python -m benchmarks.cache_sim predict    # the Week 3 workloads, 32 closed-loop clients
     uv run python -m benchmarks.cache_sim predict --workloads P2 P3 P4 --rates 12 16 \
         --queue-weights 0.1 0.2 0.3 0.5 1.0       # Week 4: open-loop arrivals, an α sweep
+    uv run python -m benchmarks.cache_sim indexes    # what the gateway's index settings change (kv-indexer.md)
 
 The routing is real: every simulated request goes through gateway.router, so a
 prediction also exercises the policy that will run. Each engine's cache is the
@@ -23,7 +24,9 @@ loop draws Poisson arrivals from the seed, so every policy run with the same
 seed gets the same prompts at the same times.
 
 It cannot say how well the gateway's index matches vLLM's cache: here both
-follow the same cache model. Only the GPU runs answer that.
+follow the same cache model. Only the GPU runs answer that. An index that
+listens to cache events gets them as vLLM sends them: at the end of the engine
+step that made the change, plus a small delay.
 """
 
 from __future__ import annotations
@@ -35,6 +38,8 @@ import json
 import math
 import random
 from collections import deque
+from collections.abc import Set
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import mean, median
@@ -44,6 +49,7 @@ import httpx
 from benchmarks.prefix_workload import sequence
 from gateway.cacheview import CacheView
 from gateway.cost import CostModel
+from gateway.observed import ObservedIndex
 from gateway.proxy import Outcome, RequestState, Selection, Worker
 from gateway.registry import Registry
 from gateway.router import POLICIES, USES_COST, Affinity, Router
@@ -56,6 +62,8 @@ CLIENT_MS = 3.0  # from the end of one request to the next one's arrival at the 
 STEP_TOKENS = 8192  # vLLM's default budget on this GPU
 SLOTS = 16
 CACHE_BLOCKS = 3000  # of 64 tokens, per replica
+EVENT_MS = 1.0  # from the end of an engine step until the gateway has its cache events
+BURST_MS = 5.0  # between the requests of one burst
 
 RAW = Path("experiments/raw")
 
@@ -72,11 +80,12 @@ class Request:
     selection: Selection | None = None  # kept until it finishes, so release() frees its work
     finished: float | None = None
     requested: int = 0  # output tokens asked for (output counts down to 0)
+    reused: int = 0  # prompt tokens the engine had cached when it let the request in
 
 
 class Engine:
-    def __init__(self, cache_blocks: int, slots: int, prefill_ms: float) -> None:
-        self.cache = PrefixCache(cache_blocks)
+    def __init__(self, cache_blocks: int, slots: int, prefill_ms: float, events: bool = False) -> None:
+        self.cache = PrefixCache(cache_blocks, events=events)
         self.slots, self.prefill_ms = slots, prefill_ms
         self.waiting: deque[Request] = deque()
         self.running: list[Request] = []
@@ -88,7 +97,9 @@ class Engine:
             if sum(r.to_prefill for r in self.running) >= STEP_TOKENS:
                 break
             r = self.waiting.popleft()
+            hits = self.cache.hit_tokens
             r.blocks, r.to_prefill = self.cache.admit(r.prompt)
+            r.reused = self.cache.hit_tokens - hits
             self.running.append(r)
         budget = STEP_TOKENS
         for r in self.running:
@@ -131,6 +142,13 @@ def arrival_times(requests: int, rate: float, seed: int) -> list[float]:
     return times
 
 
+def burst_times(requests: int, rate: float, seed: int, burst: int) -> list[float]:
+    """The same average rate, but `burst` requests at a time. A burst can begin
+    before the one before it is over, so later requests can have earlier times."""
+    starts = arrival_times(-(-requests // burst), rate / burst, seed)
+    return [starts[i // burst] + BURST_MS * (i % burst) for i in range(requests)]
+
+
 def simulate(
     policy: str,
     prompts: list[bytes],
@@ -146,13 +164,24 @@ def simulate(
     cost: CostModel | None = None,
     slo_ttft_ms: float = math.inf,
     slo_tpot_ms: float = math.inf,
+    index: str = "none/lru",
+    burst: int = 1,
+    chat: Set[int] = frozenset(),
+    restart_at: int | None = None,
 ) -> dict[str, float]:
     """One run. `output` is every request's output length, or a list with one
     per prompt; it goes in the body as max_tokens, as the benchmark sends it.
     With `rate` (requests per second), arrivals are open-loop and seeded by
     `seed`, and `concurrency` is ignored. `cost` is the gateway's cost model
     (it sizes everyone's work ledger; only cost-aware scores with it); its
-    bytes per token is the simulated text's 4 unless given."""
+    bytes per token is the simulated text's 4 unless given.
+
+    `index` is the gateway's index setting, FEED/SPECULATION as --index-shadow
+    spells it; lru has the engines' real size. Open-loop requests come `burst`
+    at a time, each prompt at its own time. The prompts numbered in `chat` are
+    sent as chat messages, which the index cannot read. After `restart_at`
+    requests were sent the gateway restarts:
+    what it guessed is gone, and a feed replays everything."""
     outputs = [output] * len(prompts) if isinstance(output, int) else list(output)
     if len(outputs) != len(prompts) or min(outputs, default=1) < 1:
         raise ValueError("need one output length of at least 1 per prompt")
@@ -162,14 +191,27 @@ def simulate(
         registry.record_probe(i, True, "simulated")
     capacity = max(cache_blocks, 1) * 64 * BYTES_PER_TOKEN
     cost = cost or CostModel(bytes_per_token=BYTES_PER_TOKEN)
-    router = Router(registry, policy, CacheView(ids, "lru", capacity), Affinity(load_gap=load_gap), cost)
-    engines = {i: Engine(cache_blocks, SLOTS, prefill_ms) for i in ids}
+    feed, _, speculation = index.partition("/")
+    observed = ObservedIndex(ids, {b: bytes([b]) for b in range(256)}) if feed == "events" else None
+    if observed is not None:
+        for i in ids:
+            observed.trust(i, True)
+
+    def view() -> CacheView:
+        return CacheView(ids, speculation, capacity, observed)
+
+    router = Router(registry, policy, view(), Affinity(load_gap=load_gap), cost)
+    engines = {i: Engine(cache_blocks, SLOTS, prefill_ms, events=observed is not None) for i in ids}
 
     # Events at the same time: arrivals (0) before steps start (1), so requests
     # sent together can share a step; steps end (2), freeing their slots,
-    # before open-loop clients send (3), so a pick sees those releases.
+    # before open-loop clients send (4), so a pick sees those releases. It also
+    # sees the cache events that have arrived by then (3).
     events: list[tuple[float, int, int, str, Request | None]] = []
-    pending, n = iter(zip(prompts, outputs, strict=True)), 0
+    times = [0.0] * len(prompts) if rate is None else burst_times(len(prompts), rate, seed, burst)
+    order = sorted(range(len(prompts)), key=times.__getitem__)
+    pending, n = iter(enumerate(order)), 0  # the requests by number, as they are sent
+    reported: dict[str, deque[list[dict]]] = {i: deque() for i in ids}
 
     def push(at: float, kind: int, worker: str, request: Request | None = None) -> None:
         nonlocal n
@@ -179,9 +221,14 @@ def simulate(
     def send(now: float) -> None:
         if (job := next(pending, None)) is None:
             return
-        prompt, out = job
-        body = json.dumps({"prompt": prompt.decode(), "max_tokens": out}).encode()
-        selection = router.pick({"path": "/v1/completions"}, body)
+        sent, number = job
+        prompt, out = prompts[number], outputs[number]
+        if sent == restart_at and observed is None:
+            router.index = view()
+        path, content = "/v1/completions", {"prompt": prompt.decode()}
+        if number in chat:
+            path, content = "/v1/chat/completions", {"messages": [{"role": "user", "content": prompt.decode()}]}
+        selection = router.pick({"path": path}, json.dumps({**content, "max_tokens": out}).encode())
         assert selection is not None
         request = Request(selection.worker, prompt, now, out, selection=selection, requested=out)
         push(now + CLIENT_MS, 0, selection.worker.id, request)
@@ -190,14 +237,18 @@ def simulate(
         for _ in range(concurrency):
             send(0.0)
     else:
-        for at in arrival_times(len(prompts), rate, seed):
-            push(at, 3, "")
+        for number in order:
+            push(times[number], 4, "")
     finished: list[Request] = []
     now = 0.0
     while events:
         now, kind, _, wid, request = heapq.heappop(events)
-        if kind == 3:
+        if kind == 4:
             send(now)
+            continue
+        if kind == 3:
+            assert observed is not None
+            _apply(observed, wid, reported[wid].popleft())
             continue
         engine = engines[wid]
         if kind == 0:
@@ -216,6 +267,9 @@ def simulate(
                 router.record(rs)
                 if rate is None:
                     send(now)
+            if changes := engine.cache.take_events():
+                reported[wid].append(changes)
+                push(now + EVENT_MS, 3, wid)
             engine.busy = bool(engine.running or engine.waiting)
             if engine.busy:
                 push(now, 1, wid)
@@ -237,6 +291,13 @@ def simulate(
         if r.first_token is not None and r.first_token - r.sent <= slo_ttft_ms and tpots.get(id(r), 0.0) <= slo_tpot_ms
     )
     prefixes = [w["prefix"] for w in router.snapshot()["workers"]]
+    # What the index said when it picked, against what the engine then reused.
+    # Chat requests are left out: the index has no opinion on them.
+    errors = [
+        abs((r.selection.prefix_matched_bytes or 0) // BYTES_PER_TOKEN - r.reused)
+        for r in finished
+        if r.selection is not None and r.selection.prompt_bytes
+    ]
     queried = sum(e.cache.queried_tokens for e in engines.values())
     tpot_values = sorted(tpots.values())
     return {
@@ -250,8 +311,21 @@ def simulate(
         "goodput": good / now * 1000,
         "good_share": good / len(prompts),
         "load": sum(p["reasons"].get("load", 0) for p in prefixes) / len(prompts),
+        "index_error": mean(errors) if errors else 0.0,
         "seconds": now / 1000,
     }
+
+
+def _apply(index: ObservedIndex, worker_id: str, events: list[dict]) -> None:
+    """The mock cache's events (mockworker.prefix_cache), without the trip
+    through msgpack that gateway.kvevents makes."""
+    for e in events:
+        if e["type"] == "BlockStored":
+            index.store(worker_id, e["block_hashes"], e["parent_block_hash"], e["token_ids"], e["block_size"])
+        elif e["type"] == "BlockRemoved":
+            index.remove(worker_id, e["block_hashes"])
+        else:
+            index.clear(worker_id)
 
 
 def text(kind: str, number: int, tokens: int) -> bytes:
@@ -316,6 +390,83 @@ def workload(name: str, requests: int, seed: int) -> tuple[list[bytes], list[int
         return mixed_length_jobs(requests, seed)
     prefixes, zipf = WORKLOADS[name]
     return shared_prefix_prompts(sequence(prefixes, zipf, requests, seed), 3072, 192), [64] * requests
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """Traffic that can tell the gateway's index settings apart."""
+
+    rate: float
+    prefixes: int | None = None  # None: every burst has a new one
+    zipf: float = 0.0
+    burst: int = 1
+    chat_share: float = 0.0
+    restart: bool = False  # of the gateway, halfway
+
+
+SCENARIOS = {
+    "P2": Scenario(13, *WORKLOADS["P2"]),
+    "P3": Scenario(13, *WORKLOADS["P3"]),
+    "B8": Scenario(10, burst=8),
+    "P2-restart": Scenario(10, *WORKLOADS["P2"], restart=True),
+    "U30": Scenario(10, prefixes=50, chat_share=0.3),
+}
+INDEXES = ("none/none", "none/in-flight", "none/lru", "events/none", "events/in-flight")
+REPORTED = ("hit", "p50_ttft", "p95_ttft", "good_share", "index_error")
+
+
+def simulate_index(name: str, index: str, seed: int, requests: int) -> dict[str, float]:
+    """One round of a scenario with Week 4's cost-aware settings."""
+    s = SCENARIOS[name]
+    if s.prefixes is None:
+        order = [seed * 100_000 + i // s.burst for i in range(requests)]
+    else:
+        order = sequence(s.prefixes, s.zipf, requests, seed)
+    rng = random.Random(f"chat {seed}")
+    chat = {i for i in range(requests) if rng.random() < s.chat_share}
+    prompts = [
+        text("chat", i, 3264) if i in chat else p for i, p in enumerate(shared_prefix_prompts(order, 3072, 192))
+    ]
+    cost = CostModel(bytes_per_token=BYTES_PER_TOKEN, queue_weight=0.1)
+    return simulate(
+        "cost-aware",
+        prompts,
+        64,
+        0,
+        prefill_ms=0.07256,
+        rate=s.rate,
+        seed=seed,
+        cost=cost,
+        slo_ttft_ms=1000,
+        slo_tpot_ms=40,
+        index=index,
+        burst=s.burst,
+        chat=chat,
+        restart_at=requests // 2 if s.restart else None,
+    )
+
+
+def compare_indexes(names: list[str], seeds: int, requests: int) -> dict[tuple[str, str], dict[str, float]]:
+    """Every scenario with every index setting, the mean over the seeds. Within
+    a seed all settings get the same requests at the same times."""
+    jobs = [(name, index, seed, requests) for name in names for index in INDEXES for seed in range(1, seeds + 1)]
+    with ProcessPoolExecutor() as pool:
+        runs = dict(zip(jobs, pool.map(simulate_index, *zip(*jobs, strict=True)), strict=True))
+    table = {}
+    print(f"SIMULATED, cost-aware with a queue weight of 0.1, {requests} requests, mean of {seeds} seeds")
+    for name in names:
+        s = SCENARIOS[name]
+        title = f"{name} at {s.rate:g} req/s"
+        print(f"\n{title:32}{'hit %':>7}{'p50 TTFT':>10}{'p95 TTFT':>10}{'good %':>8}{'error':>7}")
+        for index in INDEXES:
+            m = {k: mean(runs[name, index, seed, requests][k] for seed in range(1, seeds + 1)) for k in REPORTED}
+            table[name, index] = m
+            print(
+                f"  {index:30}{m['hit'] * 100:7.1f}{m['p50_ttft']:10.0f}{m['p95_ttft']:10.0f}"
+                f"{m['good_share'] * 100:8.1f}{m['index_error']:7.0f}"
+            )
+    print("\nerror: tokens between what the index said and what the engine reused, for prompts it can read")
+    return table
 
 
 COLUMNS = [
@@ -452,9 +603,16 @@ def main() -> None:
     p.add_argument("--slo-ttft-ms", type=float, default=1000.0, help="goodput: first token within this")
     p.add_argument("--slo-tpot-ms", type=float, default=40.0, help="goodput: and each later token within this")
     p.add_argument("--csv", type=Path, help="also write the table here")
+    x = sub.add_parser("indexes", help="each index setting on traffic that can tell them apart")
+    x.add_argument("--scenarios", nargs="+", choices=list(SCENARIOS), default=list(SCENARIOS))
+    x.add_argument("--seeds", type=int, default=10)
+    x.add_argument("--requests", type=int, default=800)
     args = ap.parse_args()
     if args.command == "validate":
         validate()
+        return
+    if args.command == "indexes":
+        compare_indexes(args.scenarios, args.seeds, args.requests)
         return
     cost = CostModel(
         prefill_ms_per_token=args.cost_prefill_ms,

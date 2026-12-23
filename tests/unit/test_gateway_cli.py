@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import sys
 
@@ -131,10 +132,10 @@ def test_startup_log_shows_only_the_settings_the_policy_uses(monkeypatch, caplog
 @pytest.mark.parametrize(
     ("args", "index"),
     [
-        (["--prefix-index-bytes", "768000"], {"speculation": "lru"}),  # what job scripts already pass
-        (["--prefix-index-bytes", "768000", "--index-speculation", "lru"], {"speculation": "lru"}),
-        (["--index-speculation", "in-flight"], {"speculation": "in-flight"}),
-        (["--index-speculation", "none"], {"speculation": "none"}),
+        (["--prefix-index-bytes", "768000"], {"feed": "none", "speculation": "lru"}),  # what job scripts already pass
+        (["--prefix-index-bytes", "768000", "--index-speculation", "lru"], {"feed": "none", "speculation": "lru"}),
+        (["--index-speculation", "in-flight"], {"feed": "none", "speculation": "in-flight"}),
+        (["--index-speculation", "none"], {"feed": "none", "speculation": "none"}),
     ],
 )
 def test_startup_log_shows_how_the_index_works(monkeypatch, caplog, args, index) -> None:
@@ -147,3 +148,135 @@ def test_startup_log_shows_how_the_index_works(monkeypatch, caplog, args, index)
     fields = listening.fields  # type: ignore[attr-defined]
     assert fields["index"] == index
     assert fields.get("prefix_index_bytes") == (768000 if index["speculation"] == "lru" else None)
+
+
+# --- Cache events and shadow views
+
+EVENTS = [
+    "--worker-events",
+    "a=ipc:///tmp/a.pub,ipc:///tmp/a.rep",
+    "--worker-events",
+    "b=tcp://127.0.0.1:1,tcp://127.0.0.1:2",
+]
+
+
+@pytest.fixture
+def tokenizer(tmp_path) -> list[str]:
+    spec = {"model": {"type": "BPE", "vocab": {"a": 0}}, "decoder": {"type": "ByteLevel"}}
+    path = tmp_path / "tokenizer.json"
+    path.write_text(json.dumps(spec))
+    return ["--index-tokenizer", str(path)]
+
+
+def fails(monkeypatch, capsys, args: list[str]) -> str:
+    monkeypatch.setattr(sys, "argv", ["gateway", *args])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2
+    return capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("args", "problem"),
+    [
+        (["--index-shadow", "events/in-flight"], "--index-shadow needs --worker"),
+        ([*ROUTED, "--index-shadow", "events"], "expected FEED/SPECULATION"),
+        ([*ROUTED, "--index-shadow", "gossip/none"], "expected FEED/SPECULATION"),
+        ([*ROUTED, "--index-shadow", "none/lru"], "none/lru needs --prefix-index-bytes"),
+        ([*ROUTED, "--index-shadow", "none/none", "--index-shadow", "none/none"], "given twice"),
+        ([*ROUTED, "--index-shadow", "events/none"], "one --worker-events for each --worker"),
+        ([*ROUTED, "--index-shadow", "events/none", *EVENTS[:2]], "one --worker-events for each --worker"),
+        ([*ROUTED, "--index-shadow", "events/none", *EVENTS, *EVENTS[:2]], "one --worker-events for each --worker"),
+        ([*ROUTED, "--index-shadow", "events/none", *EVENTS], "need --index-tokenizer"),
+        ([*ROUTED, *EVENTS], "no effect without a view that uses events"),
+        ([*ROUTED, "--worker-events", "a=ipc:///tmp/a.pub"], "expected ID=EVENTS,REPLAY"),
+        ([*ROUTED, "--worker-events", "a=tcp://*:5557,tcp://*:5558"], "expected ID=EVENTS,REPLAY"),
+        ([*ROUTED, "--worker-events", "a=tcp://gpu-1:5557,tcp://gpu-1:5558"], "tcp://IPV4:PORT"),
+        ([*ROUTED, "--index-shadow", "events/lru"], "--index-shadow events/lru is not possible"),
+        (
+            [
+                *ROUTED,
+                "--index-shadow",
+                "events/none",
+                *EVENTS[:2],
+                "--worker-events",
+                "b=ipc:///tmp/a.pub,ipc:///tmp/b",
+            ],
+            "the same address twice",
+        ),
+        ([*ROUTED, "--worker-events", f"a=ipc:///tmp/a,ipc:///{'x' * 103}"], "at most 103 bytes"),
+    ],
+)
+def test_bad_event_settings_exit_before_listening(monkeypatch, capsys, args, problem) -> None:
+    assert problem in fails(monkeypatch, capsys, args)
+
+
+def test_events_with_a_speculation_that_hides_evictions_are_refused(monkeypatch, capsys, tokenizer) -> None:
+    args = [*ROUTED, *EVENTS, *tokenizer, "--index-shadow", "events/lru", "--prefix-index-bytes", "4096"]
+    assert "--index-shadow events/lru is not possible with events" in fails(monkeypatch, capsys, args)
+
+
+def test_events_need_no_size_and_assume_prompts_in_flight(monkeypatch, caplog, tokenizer) -> None:
+    monkeypatch.setattr(gateway_main, "configure_logging", lambda component: None)
+    monkeypatch.setattr(gateway_main.uvicorn, "run", lambda *a, **kw: None)
+    for extra, want in (
+        ([], {"feed": "events", "speculation": "in-flight"}),
+        (["--index-speculation", "none"], {"feed": "events", "speculation": "none"}),
+        # The size is for the shadow view, not a hint to guess with lru.
+        (
+            ["--index-shadow", "none/lru", "--prefix-index-bytes", "4096"],
+            {"feed": "events", "speculation": "in-flight"},
+        ),
+    ):
+        caplog.clear()
+        args = [*ROUTED, "--policy", "cost-aware", "--index-feed", "events", *EVENTS, *tokenizer, *extra]
+        monkeypatch.setattr(sys, "argv", ["gateway", *args])
+        with caplog.at_level(logging.INFO, logger="gateway"):
+            main()
+        [listening] = [r for r in caplog.records if r.getMessage() == "listening"]
+        assert listening.fields["index"] == want  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("args", "problem"),
+    [
+        (["--index-feed", "events"], "--index-feed needs --worker"),
+        ([*ROUTED, "--index-feed", "events"], "one --worker-events for each --worker"),
+        ([*ROUTED, "--index-feed", "events", "--prefix-index-bytes", "4096"], "has no effect"),
+    ],
+)
+def test_bad_feed_settings_exit_before_listening(monkeypatch, capsys, args, problem) -> None:
+    assert problem in fails(monkeypatch, capsys, args)
+
+
+def test_routing_on_events_refuses_lru(monkeypatch, capsys, tokenizer) -> None:
+    lru = ["--index-speculation", "lru", "--prefix-index-bytes", "4096"]
+    error = fails(monkeypatch, capsys, [*ROUTED, "--index-feed", "events", *EVENTS, *tokenizer, *lru])
+    assert "--index-speculation lru is not possible with events" in error
+
+
+def test_an_unusable_tokenizer_exits_before_listening(monkeypatch, capsys, tmp_path) -> None:
+    (tmp_path / "t.json").write_text("{}")
+    args = [*ROUTED, *EVENTS, "--index-shadow", "events/none", "--index-tokenizer", str(tmp_path / "t.json")]
+    assert "cannot read the tokenizer" in fails(monkeypatch, capsys, args)
+
+
+def test_a_missing_package_is_named(monkeypatch, capsys, tokenizer) -> None:
+    monkeypatch.delitem(sys.modules, "gateway.kvevents", raising=False)
+    monkeypatch.setitem(sys.modules, "zmq", None)  # importing it now fails
+    error = fails(monkeypatch, capsys, [*ROUTED, *EVENTS, *tokenizer, "--index-shadow", "events/none"])
+    assert "need the package zmq" in error and "uv sync --group events" in error
+
+
+def test_startup_log_names_the_shadow_views(monkeypatch, caplog, tokenizer) -> None:
+    monkeypatch.setattr(gateway_main, "configure_logging", lambda component: None)
+    monkeypatch.setattr(gateway_main.uvicorn, "run", lambda *a, **kw: None)
+    shadows = ["--index-shadow", "events/in-flight", "--index-shadow", "events/none"]
+    args = [*ROUTED, "--policy", "cost-aware", "--prefix-index-bytes", "768000", *shadows, *EVENTS, *tokenizer]
+    monkeypatch.setattr(sys, "argv", ["gateway", *args])
+    with caplog.at_level(logging.INFO, logger="gateway"):
+        main()
+    [listening] = [r for r in caplog.records if r.getMessage() == "listening"]
+    fields = listening.fields  # type: ignore[attr-defined]
+    assert fields["index"] == {"feed": "none", "speculation": "lru"}, "what routes"
+    assert fields["shadows"] == ["events/in-flight", "events/none"]

@@ -1,8 +1,9 @@
 # KV indexer plan: from guessed to observed cache state
 
-Written December 22, 2026. SW-0 is built, and CPU-0 passed on macOS. The
-event-driven gateway and GPU-6 comparison are still planned. Building the event
-feed has its own plan, [kv-events.md](kv-events.md).
+Written December 22, 2026. Everything up to the GPU session is built and measured
+on real vLLM with CPU timing. **IX-1's gate passed: events are worth testing, and
+V0 stays the default.** GPU-6 is still planned. Building the event feed has its
+own plan, [kv-events.md](kv-events.md).
 
 **Question.** The gateway guesses what each replica has cached from the prompts
 it sent there. vLLM can publish what it really stores and evicts. How much
@@ -68,7 +69,7 @@ per token, 800 requests, 10 seeds. A cell is cache hits / p95 TTFT.
 | Workload | V0 | V0, sized by "tokens × 4" | V2 | V3 |
 | --- | ---: | ---: | ---: | ---: |
 | P2 at 13 req/s | 84.5% / 2,906 ms | 76.2% / 2,998 ms | 83.1% / 3,743 ms | 84.5% / 2,906 ms |
-| B8 at 10 req/s: bursts of 8 on a new prefix | 82.4% / 1,171 ms | 82.4% / 1,171 ms | 70.6% / 1,987 ms | 82.4% / 1,171 ms |
+| B8 at 10 req/s: bursts of 8 on a new prefix | 82.4% / 1,225 ms | 82.4% / 1,225 ms | 70.7% / 1,949 ms | 82.4% / 1,225 ms |
 | P2 at 10 req/s, gateway restarted halfway | 79.9% / 1,255 ms | not run | 84.0% / 1,538 ms | 84.7% / 1,239 ms |
 
 - V2's p95 was worse than V0's in 10 of 10 seeds, on both P2 and B8.
@@ -79,7 +80,7 @@ per token, 800 requests, 10 seeds. A cell is cache hits / p95 TTFT.
   With 50% at 8 req/s it was 483 and 39. Hits changed by 0.1 points or less and
   p95 TTFT by 4% or less, in both directions. The error is measured against what
   the simulated engine reused.
-- The README tells users to size the index at four times the cache in tokens.
+- The README told users to size the index at four times the cache in tokens.
   On our 7.25-byte text that is 0.55 of the right size, and it costs 8 points
   of hits on P2. **This is V0's most expensive weakness, and V2 and V3 have no
   size to set.**
@@ -88,6 +89,10 @@ The simulator gives the engine and the index the same byte blocks and does not
 cache generated tokens, so it cannot show tokenization error. The scripts are
 throwaway. EV-5 rebuilds these cases in `benchmarks/cache_sim.py` and must
 reproduce the table.
+
+The B8 numbers were corrected on December 22, 2026. Where two bursts overlapped, the
+first version sent some prompts at another request's time. That changed p95 TTFT by
+2% to 5%, hits by at most 0.1 points, and no conclusion.
 
 ## Design
 
@@ -116,12 +121,12 @@ cache hits / p95 TTFT.
 
 | Feed | Speculation | | P2 at 13 req/s | B8 at 10 req/s | P2 at 10 req/s, restarted |
 | --- | --- | --- | ---: | ---: | ---: |
-| `none` | `none` | control: no index | 57.0% / 7,562 ms | 70.6% / 1,987 ms | 56.7% / 2,815 ms |
-| `none` | `in-flight` | | 65.8% / 3,497 ms | 82.4% / 1,171 ms | 62.1% / 1,604 ms |
-| `none` | `lru` | **V0** | 84.5% / 2,906 ms | 82.4% / 1,171 ms | 79.9% / 1,255 ms |
-| `events` | `none` | **V2** | 83.1% / 3,743 ms | 70.6% / 1,987 ms | 84.0% / 1,538 ms |
-| `events` | `in-flight` | **V3** | 84.5% / 2,906 ms | 82.4% / 1,171 ms | 84.7% / 1,239 ms |
-| `events` | `lru` | rejected | 84.5% / 2,906 ms | 82.4% / 1,171 ms | 84.7% / 1,239 ms |
+| `none` | `none` | control: no index | 57.0% / 7,562 ms | 70.7% / 1,949 ms | 56.7% / 2,815 ms |
+| `none` | `in-flight` | | 65.8% / 3,497 ms | 82.4% / 1,225 ms | 62.1% / 1,604 ms |
+| `none` | `lru` | **V0** | 84.5% / 2,906 ms | 82.4% / 1,225 ms | 79.9% / 1,255 ms |
+| `events` | `none` | **V2** | 83.1% / 3,743 ms | 70.7% / 1,949 ms | 84.0% / 1,538 ms |
+| `events` | `in-flight` | **V3** | 84.5% / 2,906 ms | 82.4% / 1,225 ms | 84.7% / 1,239 ms |
+| `events` | `lru` | rejected | 84.5% / 2,906 ms | 82.4% / 1,225 ms | 84.7% / 1,239 ms |
 
 - **The restart column assumes a complete replay.** vLLM keeps a limited number of
   batches. If the oldest are gone, V3 does not know the most used prefixes
@@ -136,10 +141,10 @@ cache hits / p95 TTFT.
   gave the same value as today's `PrefixIndex` for every metric in 30 of 30
   runs.
 
-Two settings stay out of the gateway and run only in the simulator and the
-offline replay. A **timer** matched `in-flight` at 5 seconds and was less accurate
-at 60, and it adds a number to tune. A **partial credit** of 0.5 for guesses lost
-5 points of hits on B8. Each is a few lines to add if a real trace disagrees.
+Two settings stay out of the gateway. Both were tried in a throwaway simulation.
+A **timer** matched `in-flight` at 5 seconds and was less accurate at 60, and it
+adds a number to tune. A **partial credit** of 0.5 for guesses lost 5 points of
+hits on B8.
 
 **Switches are set at startup, not while running.** A view that has just been
 switched starts with empty guesses, and a run with two settings in it cannot be
@@ -288,22 +293,28 @@ Send one prompt per request with streaming and
 `stream_options.include_usage=true`. Enable `--enable-prompt-tokens-details`
 in vLLM. The final usage chunk supplies the prompt length and `cached_tokens`.
 
-- [ ] `benchmarks/trace_client.py` reads prompt, output length and scheduled
+- [x] `benchmarks/trace_client.py` reads prompt, output length and scheduled
       send time from JSONL. Record request ID, selected worker, scheduled and
       actual send times, TTFT, latency, outcome, prompt tokens and cached
       tokens. Join to the gateway's route-decision and upstream-release times
       by request ID. Record absent usage as missing, including on cancellation.
-- [ ] `benchmarks/event_recorder.py` records raw frames with worker, generation,
+- [x] `benchmarks/event_recorder.py` records raw frames with worker, generation,
       sequence and local receive time. Use a common clock with the gateway.
       Keep publisher timestamps for diagnosing transport delay.
-- [ ] Use P2, B8 (eight arrivals sharing a fresh prefix), U30 (30% unique
+- [x] Use P2, B8 (eight arrivals sharing a fresh prefix), U30 (30% unique
       chat requests), and X (shared prefixes in Markdown, Python, JSON and
       Chinese). Record the routeability of each input.
-- [ ] Test schedule parsing, complete SSE usage and missing usage. Against
+- [x] Test schedule parsing, complete SSE usage and missing usage. Against
       two mocks, reconcile completed requests and cache-hit tokens. At
       13 req/s, check actual send jitter against the 5 ms target, including B8.
-- [ ] Run the job scripts without Slurm. Give `common.sh` a fallback for its
+- [x] Run the job scripts without Slurm. Give `common.sh` a fallback for its
       Slurm job ID when choosing ports.
+
+**Result (December 22, 2026).** Built, with `scripts/cpu-record.sh` to run all of
+it on two CPU engines. The recorder is the gateway's own listener with a file. One
+target is not met: with two engines on the same laptop, sends were late by 6 to 21
+ms at p99, not 5. The recordings have the real send and routing times, so this
+does not affect the scores.
 
 ## CPU-1: Record traces and events
 
@@ -311,16 +322,30 @@ Route with cost-aware V0. Record two rounds each of P2, B8, U30 and X at a rate
 the laptop can sustain. Confirm overlapping requests and eviction where the
 workload is intended to create cache pressure.
 
-- [ ] Reconcile summed `cached_tokens` with the change in
+- [x] Reconcile summed `cached_tokens` with the change in
       `vllm:prefix_cache_hits_total` per replica and engine lifetime in clean,
       drained runs. Investigate a discrepancy over 0.1% before scoring the run.
       vLLM counts hits at admission, so an interrupted stream may contribute to
       the counter without a final usage chunk.
-- [ ] Record separate failure drills for cancellation, cache reset, engine
+- [x] Record separate failure drills for cancellation, cache reset, engine
       restart and gateway restart. Count all outcomes and missing usage, and
       retain failure requests in the event timeline.
-- [ ] Keep raw traces and event payloads in `runs/`. Commit only sanitized
+- [x] Keep raw traces and event payloads in `runs/`. Commit only sanitized
       evidence such as lengths, timings and opaque identifiers.
+
+**Result (December 22, 2026).** Two rounds each of P2, B8, U30 and X, 2,000 requests
+at 40 req/s, and four drills. One more engine crash, on U30, was recorded later.
+Evidence is in
+[experiments/raw/kv-index-cpu1](../../experiments/raw/kv-index-cpu1).
+
+- In a separate U30 run of 600 requests, made afterwards, the summed `cached_tokens`
+  equals vLLM's own counters exactly on both engines (581,888 and 525,312 tokens).
+  The scored runs did not save the counters. `cpu-record.sh` does so now.
+- No event was missing in any recording, as far as that can be checked. One had an
+  engine killed and restarted after 15 of 80 seconds. What an engine sent last
+  before it died cannot be asked for again.
+- After cancelled requests and after a cache reset, the index still agreed with
+  vLLM on 40 of 40 requests (`benchmarks/vllm_index_check.py`).
 
 ## IX-1: Validate the index and replay routing decisions
 
@@ -331,29 +356,29 @@ policy and effective capacity comparable between V0 and V1 so that V1 tests
 token boundaries. Calibrate V0 capacity on a separate sizing run, freeze it
 before scoring, and keep the documented “tokens × 4” setting as a control.
 
-- [ ] **Unit checks.** In EV-1 and EV-2.
-- [ ] **Engine-time replay.** Validate the byte matcher against independently
+- [x] **Unit checks.** In EV-1 and EV-2.
+- [x] **Engine-time replay.** Validate the byte matcher against independently
       captured cache state immediately before prefix lookup. Apply vLLM's
       last-token cap and block alignment. Use an instrumented engine run or
       deterministic fixtures for this check. Wire batches are published after
       the engine step and lack a per-request lookup boundary. On eligible
       real requests with a verified lookup boundary, target at least 99% exact
       matches and investigate any overprediction larger than a block.
-- [ ] **Decision-time replay.** Use only events received before the gateway's
+- [x] **Decision-time replay.** Use only events received before the gateway's
       pick and speculative requests still outstanding at that time. Compare
       V0, the documented V0 sizing, V1, V2 and V3 against the selected
       replica's actual reused tokens. Report coverage, mean absolute error,
       signed bias, p95 positive error, and the fraction overpredicted by
       more than one block. Break out bursts, churn and recovery windows.
-- [ ] **Routing decisions.** Replay the policy on the same pre-pick queue
+- [x] **Routing decisions.** Replay the policy on the same pre-pick queue
       snapshot and report where the versions choose different replicas.
       Score best replica and missed reusable tokens only with independent
       cache state for every eligible replica. A fixed-route SSE trace labels
       only the replica that actually served the request.
-- [ ] **U30 coverage.** Score readable completions under real chat-driven
+- [x] **U30 coverage.** Score readable completions under real chat-driven
       cache churn. Report chat coverage separately and retain chat requests
       in the event timeline.
-- [ ] **Perf.** Use `benchmarks/index_bench.py` to measure match, apply and
+- [x] **Perf.** Use `benchmarks/index_bench.py` to measure match, apply and
       memory first at two workers with 3,000 blocks each. Keep the 8- and
       32-worker cases and larger block counts as scaling checks.
 
@@ -367,6 +392,82 @@ Use the second CPU round to check that the signal repeats. Describe
 disagreements without all-replica truth as hypotheses for GPU-6. A signed
 average, a gain against the sizing control, or better match accuracy alone
 is insufficient to promote V3.
+
+**Result (December 22, 2026). Real vLLM cache, CPU timing.** V0's size was fixed
+first, on a separate run with 160 prefixes: exactly the real cache size was best.
+P2 cannot size V0, because its 80 prefixes are used so often that none is evicted.
+
+*The matcher.* At the moment vLLM looked a prompt up, the index was exact for 14,751
+of 14,800 requests (99.7%). The other 49 are all in X and one block too long, where
+the same text became other tokens. X alone reached 98.6% and 99.0%, so its first
+round is just under the 99% target.
+
+*What each index knew when the gateway routed.* Mean absolute error in tokens, round
+1 / round 2, all converted with the real tokenizer:
+
+| Workload | V0 | V1 | V2 | V3 |
+| --- | ---: | ---: | ---: | ---: |
+| P2 | 61 / 61 | 0 / 0 | 0 / 6 | 0 / 0 |
+| B8, bursts | 116 / 110 | 61 / 55 | **2,452 / 2,456** | 111 / 105 |
+| U30, 30% chat | **180 / 200** | **123 / 144** | 16 / 24 | 6 / 10 |
+| X, mixed text | 98 / 106 | 3 / 2 | 1 / 7 | 1 / 1 |
+
+V1 is V0's guess in the engine's own blocks, without any events. What V0 has on top
+of V1 is its 256-byte blocks. Where V1 does as well as V3, events add nothing.
+
+*What the running gateway had.* It has no tokenizer and divides by its
+`--cost-bytes-per-token`. That was 7.25 in every run, which fits P2's text. The
+table then rounds down to whole blocks, as vLLM does and the gateway does not. That
+adds 4 to 9 tokens to every version on P2:
+
+| Workload | V0 | V2 | V3 | V3 would pick another worker |
+| --- | ---: | ---: | ---: | ---: |
+| P2 | 16 / 22 | 16 / 28 | 16 / 22 | 0 / 0 |
+| B8, bursts | 83 / 78 | **2,514 / 2,530** | 83 / 78 | 0 / 0 |
+| U30, 30% chat | **134 / 163** | 28 / 44 | 17 / 30 | 1.8% / 2.0% |
+| X, mixed text | 1,577 / 1,593 | 1,563 / 1,582 | **1,563 / 1,579** | 0.6% / 0.7% |
+| P2, 10 s after a gateway restart | **295 / 275** | 21 / 27 | 21 / 20 | 22% / 24% |
+| The same, events older than 300 batches gone | 368 | 1,763 | **1,578** | 22% |
+
+V0 routed every request, and V2 and V3 watched. So where V3 would have sent a
+request is a prediction, and what that would have changed is not known.
+
+**What it says**
+
+- **V2 alone is not usable.** In bursts it misses the prefix for four of five
+  requests, as simulated.
+- **V3 helps where a guess cannot know better:** when unreadable traffic evicts
+  blocks (V0 claims a prefix that is gone for 4 to 5% of requests, V3 for under
+  1%), and after a gateway restart. Both repeat in the second round and would
+  change where some requests go. These two carry the gate.
+- **V3 changes nothing on P2 and B8.** In the running gateway its error is the same
+  as V0's. What is left on B8 is the order in which a burst reached the engine.
+- **X is not about the index.** One number of bytes per token cannot fit JSON (1.4)
+  and Chinese (4.9), and 7.25 fits neither. Set to X's own average of 3.4, the
+  gateway would still be 540 to 560 tokens off with V0 and 510 to 540 with V3.
+- **An incomplete feed is worse than no feed, and stays so.** V0 had relearned the
+  prefixes after 10 seconds. V3 still missed them for half of the requests when the
+  run ended, because vLLM does not announce a block again. See
+  [known limits](kv-events.md#known-limits).
+- **After an engine crash it depends on the traffic.** On P2 the error over the run
+  was 29 tokens for V0 and 36 for V3: on the engine that was left with all the
+  traffic, V3 could not see what queued prompts were about to evict. With U30's chat
+  it was 462 and 60. That run was made later, at another rate, so the traffic is not
+  the only difference. Each is a single run.
+- **The documented size for V0 was wrong for this text.** "Tokens × 4" has an error
+  of about 700 tokens on P2 and would send 10% of requests elsewhere. The README
+  now says to measure the bytes per token.
+
+*Cost, on an idle laptop.* Two workers with 3,000 blocks each, p99
+(`benchmarks/index_bench.py`): matching a 64-block prompt on both takes 0.10 ms, and
+a 1,024-block prompt 0.71 ms. An index keeps about 960 bytes per block. With 32
+workers and 1,024-block prompts it is 10.7 ms, far over our 1 ms limit.
+
+**Gate: go on, with V0 as the default.** V0's error is over one block on B8, U30 and
+X, by both measures. V3 removes the large errors on U30 in both rounds and would
+change decisions, and it restores cache credit after a restart. Whether that makes
+anything faster is what GPU-6 has to show. For its churn workload, U30 has the
+largest repeatable disagreement.
 
 ## IX-3: Commit the predictions
 
@@ -391,7 +492,7 @@ the primary comparisons so that V0 and V3 both pay the publishing cost.
 
 | Workload | Conditions per round | Initial cells | Question |
 | --- | --- | ---: | --- |
-| P2 at 13 req/s | Calibrated V0, V3, V0 at “tokens × 4” | 9 | Does V3 preserve serving performance? How much does documented sizing cost? |
+| P2 at 13 req/s | Calibrated V0, V3, V0 at “tokens × 4” | 9 | Does V3 preserve serving performance? How much does a V0 size of 0.55 of the right one cost? |
 | B8 at 10 req/s | Calibrated V0, V2, V3 | 9 | Does in-flight speculation recover the reuse lost by events alone? |
 | P2 at 10 req/s with a gateway restart | Calibrated V0, V3 | 6 | How much recompute and goodput are lost while the gateway recovers with warm worker caches? |
 | One churn workload, U30 or X | Calibrated V0, V3 | 6 | Does the largest repeatable IX-1 disagreement translate into serving impact? |
@@ -432,8 +533,7 @@ fixed and leave the publisher drain attached in the enabled case.
       in the accuracy tables only.
 - [ ] Make V3 the default only after the recovery checks and serving margins
       pass, and the event feed shows a concrete routing or recovery benefit
-      over calibrated V0. Keep V0 for an inconclusive result and correct its
-      sizing guidance in `README.md` and `gateway/__main__.py`.
+      over calibrated V0. Keep V0 for an inconclusive result.
 
 ## Not in this plan
 
@@ -451,8 +551,9 @@ fixed and leave the publisher drain attached in the enabled case.
 - The real event delay under load, and what publishing costs the engine.
 
 Qwen3's tokenizer is no longer an open question. On real vLLM the byte matching
-was exact for Markdown, Python, JSON and Chinese, and too short for characters
-typed as a letter plus an accent.
+was exact for about 99% of requests in Markdown, Python, JSON and Chinese and one
+block too long for the rest. It was too short for characters typed as a letter plus
+an accent.
 
 ## Decisions for you
 

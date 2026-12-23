@@ -95,7 +95,10 @@ pass. [Plan](docs/plans/week4-cost-routing.md).
 
 The gateway never tokenizes, never touches tensors and never reproduces vLLM's
 internal cache hashes. It only sees requests, response bytes, timings and
-`/metrics`. Cache affinity is therefore *approximate* and labeled that way.
+`/metrics`. Cache affinity is therefore *approximate* and labeled that way. With
+`--index-feed events` it also reads the cache events vLLM can publish
+([0008](docs/decisions/0008-engine-cache-events.md)). That is off by default, and
+still approximate: vLLM compares tokens, and the gateway compares text.
 
 ## Environment status
 
@@ -136,8 +139,8 @@ curl -s -o /dev/null -w '%{http_code}\n' localhost:8080/readyz   # 200 while any
 ```
 
 To follow each worker's prefix cache, add `--policy prefix-aware
---prefix-index-bytes N`, where N is about four times a replica's KV cache size
-in tokens. Start the mocks with `--cache-blocks 3000 --prefill-per-block 5ms` to
+--prefix-index-bytes N`, where N is a replica's KV cache size in tokens, times the
+bytes per token of your text (about 4 for ordinary English; measure it). Start the mocks with `--cache-blocks 3000 --prefill-per-block 5ms` to
 see the effect without a GPU. `--policy cost-aware` uses the same index but
 weighs what the cache saves against each worker's reserved work
 ([0007](docs/decisions/0007-cost-aware-routing.md)); set `--cost-bytes-per-token`
@@ -149,8 +152,22 @@ cached: `lru` (until it would no longer fit, the default with
 last two take no size and are for experiments
 ([plan](docs/plans/kv-indexer.md)).
 
+`--index-feed events` follows what each vLLM reports about its cache instead of
+guessing. It needs no size and notices evictions. It needs `--index-tokenizer`
+(the model's `tokenizer.json`), `--worker-events ID=EVENTS,REPLAY` for each worker
+(the two addresses in vLLM's `--kv-events-config`), and two packages:
+`uv sync --no-dev --group events`. `--index-shadow events/in-flight` only logs what
+it would have done. The mock publishes the same events, so this works without a GPU:
+
+```bash
+D=$(mktemp -d /tmp/kv.XXXX)   # private: events contain prompts
+uv run python -m mockworker --cache-blocks 3000 --kv-events ipc://$D/a.pub --kv-events-replay ipc://$D/a.rep
+uv run python -m gateway --worker a=http://127.0.0.1:8000 --policy cost-aware --index-feed events \
+  --index-tokenizer mockworker/tokenizer.json --worker-events a=ipc://$D/a.pub,ipc://$D/a.rep
+```
+
 `--upstream` (one worker, no health checks) and `--worker` (repeatable, with
-`--policy round-robin|least-request|prefix-aware|prefix-hash|cost-aware`, `--index-speculation`,
+`--policy round-robin|least-request|prefix-aware|prefix-hash|cost-aware`, `--index-*`,
 `--affinity-*`, `--cost-*` and `--health-*` flags) can't be mixed.
 `/readyz` and `/debug/workers` exist only with `--worker`.
 
@@ -175,9 +192,10 @@ process on one event loop, so that is where its limit shows first.
 | `gateway/` | `python -m gateway`; `proxy.py`: streaming ASGI copy loop, timeouts, hooks |
 | `gateway/registry.py`, `router.py`, `health.py` | Week 2: worker health and in-flight state, RR / least-request, health probes |
 | `gateway/kvindex.py`, `cacheview.py` | Week 3: which prompt prefixes each worker probably has cached; how long to assume so |
+| `gateway/observed.py`, `kvevents.py` | what vLLM reports it has cached, and the listener for its events (off by default) |
 | `gateway/cost.py` | Week 4: each request's estimated work, and the cost-aware score |
 | `gateway/admission`, `metrics` | Weeks 5–6 |
-| `mockworker/` | `python -m mockworker`: CPU fake vLLM (TTFT/ITL knobs, crash injection) |
+| `mockworker/` | `python -m mockworker`: CPU fake vLLM (TTFT/ITL knobs, crash injection, prefix cache and its events) |
 | `tests/unit`, `tests/e2e` | per-module tests; gateway + mockworker over real sockets |
 | `learning/` | theory scripts and notes, one folder per topic |
 | `benchmarks/` | run manifests, sanitizer, result summaries, route sampler, shared-prefix workloads, simulator |

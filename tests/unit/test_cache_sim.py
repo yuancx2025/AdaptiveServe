@@ -8,8 +8,12 @@ from statistics import mean, pstdev
 
 import pytest
 
+from benchmarks import cache_sim
 from benchmarks.cache_sim import (
+    SCENARIOS,
     arrival_times,
+    burst_times,
+    compare_indexes,
     mixed_length_jobs,
     predict,
     shared_prefix_prompts,
@@ -70,6 +74,23 @@ def test_open_loop_overload_falls_behind_and_loses_goodput() -> None:
     assert r["req_s"] < 0.5 * 200
     assert r["p95_ttft"] > 5000
     assert r["goodput"] < 0.5 * r["req_s"]
+
+
+def test_every_request_keeps_its_own_time_when_bursts_overlap(monkeypatch) -> None:
+    """The order in which the requests are listed must not matter."""
+    n, times = 160, burst_times(160, 10, 1, 8)
+    order = sorted(range(n), key=times.__getitem__)
+    assert order != list(range(n)), "with this seed some bursts overlap"
+    prompts, outputs = shared_prefix_prompts([i // 8 for i in range(n)], 3072, 192), [1 + i % 60 for i in range(n)]
+    chat = frozenset(range(0, n, 7))
+
+    def run(numbers: list[int]) -> dict[str, float]:
+        monkeypatch.setattr(cache_sim, "burst_times", lambda *_: [times[i] for i in numbers])
+        unread = frozenset(at for at, i in enumerate(numbers) if i in chat)
+        jobs = [prompts[i] for i in numbers], [outputs[i] for i in numbers]
+        return simulate("cost-aware", *jobs, 0, rate=10, cost=SIM_COST, index="events/none", burst=8, chat=unread)
+
+    assert run(list(range(n))) == run(order)
 
 
 def test_each_request_generates_its_own_output_length() -> None:
@@ -140,3 +161,41 @@ def test_predict_sweeps_queue_weights_and_writes_a_csv(tmp_path, capsys) -> None
         written = list(csv.DictReader(f))
     assert [r["traffic"] for r in written] == ["rate3"] * 3
     assert "SIMULATED" in capsys.readouterr().out
+
+
+# --- The gateway's index settings
+
+
+def test_bursts_keep_the_average_rate() -> None:
+    times = burst_times(4000, rate=10, seed=7, burst=8)
+    assert times[:8] == [5.0 * i for i in range(8)]
+    assert times[8] == arrival_times(500, rate=10 / 8, seed=7)[1]
+    assert times[-1] / 4000 == pytest.approx(100, rel=0.1)
+    assert burst_times(50, 10, 3, burst=1) == arrival_times(50, 10, 3)
+
+
+def test_index_settings_differ_where_they_should(capsys) -> None:
+    """The findings of docs/plans/kv-indexer.md on a small scale: guesses about
+    requests in flight handle bursts, events handle what a guess cannot know."""
+    t = compare_indexes(["P2", "B8", "P2-restart", "U30"], seeds=2, requests=400)
+    v0, v2, v3 = "none/lru", "events/none", "events/in-flight"
+
+    def hit(name: str, index: str) -> float:
+        return t[name, index]["hit"]
+
+    assert all(hit(name, "none/none") <= min(hit(name, v0), hit(name, v3)) for name, _ in t)
+    assert hit("P2", v3) == pytest.approx(hit("P2", v0), abs=0.005), "a guess of the right size is as good"
+    assert hit("B8", v2) < hit("B8", v3) - 0.05 and hit("B8", v3) == pytest.approx(hit("B8", v0), abs=0.005)
+    assert hit("P2-restart", v3) > hit("P2-restart", v0) + 0.01, "a guess starts from nothing, a replay does not"
+    assert t["U30", v3]["index_error"] < t["U30", v0]["index_error"], "chat evicts what the guess still has"
+    out = capsys.readouterr().out
+    assert out.startswith("SIMULATED") and all(name in out for name in SCENARIOS if name != "P3")
+
+
+def test_an_index_that_hears_of_every_change_is_exact_when_nothing_overlaps() -> None:
+    """One client that waits for each answer, and a cache that evicts all the
+    time: the events of one request are in before the next is routed."""
+    prompts = shared_prefix_prompts(sequence(30, 0.0, 200, seed=4), 512, 64)
+    r = simulate("cost-aware", prompts, 2, 1, cache_blocks=60, cost=SIM_COST, index="events/none")
+    assert r["index_error"] == 0 and 0 < r["hit"] < 1
+    assert simulate("cost-aware", prompts, 2, 1, cache_blocks=60, cost=SIM_COST, index="none/none")["index_error"] > 0

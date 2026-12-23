@@ -4,23 +4,30 @@ lifespan handling so the upstream connection pool is closed on shutdown.
 With a router (several --worker flags) it also serves /readyz and
 /debug/workers, and runs the health monitor: the first probe round finishes
 before the gateway takes traffic, and probing stops before the pool closes.
+The same goes for the feed of cache events, if there is one.
 Neither endpoint goes through the proxy, so neither reserves a worker.
 """
 
 from __future__ import annotations
 
 import json
+from typing import TYPE_CHECKING
 
 from gateway.health import HealthMonitor
 from gateway.proxy import Proxy, Receive, Scope, Send
 from gateway.registry import Health
 from gateway.router import Router
 
+if TYPE_CHECKING:  # it needs packages that a gateway without events does not have
+    from gateway.kvevents import EventFeed
 
-def build_app(proxy: Proxy, router: Router | None = None, monitor: HealthMonitor | None = None):
+
+def build_app(
+    proxy: Proxy, router: Router | None = None, monitor: HealthMonitor | None = None, feed: EventFeed | None = None
+):
     async def app(scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
-            await _lifespan(receive, send, proxy, monitor)
+            await _lifespan(receive, send, proxy, monitor, feed)
         elif scope["type"] == "http":
             get = scope["method"] == "GET"
             path = scope["path"]
@@ -42,14 +49,20 @@ def build_app(proxy: Proxy, router: Router | None = None, monitor: HealthMonitor
     return app
 
 
-async def _lifespan(receive: Receive, send: Send, proxy: Proxy, monitor: HealthMonitor | None) -> None:
+async def _lifespan(
+    receive: Receive, send: Send, proxy: Proxy, monitor: HealthMonitor | None, feed: EventFeed | None
+) -> None:
     while True:
         msg = await receive()
         if msg["type"] == "lifespan.startup":
             if monitor is not None:
                 await monitor.start()
+            if feed is not None:
+                await feed.start()
             await send({"type": "lifespan.startup.complete"})
         elif msg["type"] == "lifespan.shutdown":
+            if feed is not None:
+                await feed.aclose()
             if monitor is not None:
                 await monitor.aclose()
             await proxy.aclose()

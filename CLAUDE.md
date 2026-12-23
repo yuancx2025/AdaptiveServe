@@ -56,7 +56,8 @@ features unless asked.
   One exception: request-lifecycle tests (`tests/unit/test_proxy.py`) call the
   Proxy directly with a fake client, because only there can a test cancel the
   request task or make `send()` hang. Their upstream is still a real socket.
-- Runtime deps (`[project] dependencies`) stay minimal: uvicorn + httpx. Analysis
+- Runtime deps (`[project] dependencies`) stay minimal: uvicorn + httpx. pyzmq and
+  msgspec, for cache events, are in the `events` group (ADR 0008). Analysis
   libraries go in the `analysis` group, never in the request path. vLLM is
   installed on the cluster, not via pyproject.toml.
 
@@ -115,6 +116,18 @@ features unless asked.
   are removed exactly once; that release never raises. Reading a prompt never
   raises and is bounded in size. Never log prompt text or block keys, which
   includes `Selection.prompt`.
+
+- **Cache events** (`gateway/observed.py`, `gateway/kvevents.py`, ADR 0008), off
+  by default. `ObservedIndex` is pure and touched only on the event loop. The
+  listener applies a whole batch without an `await`, and gives the loop back
+  after each one. When in doubt a worker has nothing: it is not trusted while
+  a gap or a restart is checked. (An engine that no longer has its oldest batches
+  is trusted and shows `complete: false`.) A new engine process starts a new
+  generation, which voids what was assumed about the old one, and
+  `Selection.generation` keeps late releases from touching it. One match does a
+  bounded amount of work. Shadow views never affect a request. Only
+  `kvevents.py` imports pyzmq and msgspec, and only a gateway with events
+  imports it. Event payloads are prompts: never log them, not even in an error.
 
 ## Data and privacy rules
 

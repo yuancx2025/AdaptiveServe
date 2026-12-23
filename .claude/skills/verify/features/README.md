@@ -4,9 +4,9 @@ This directory is the maintained source for verifying the gateway's user-facing 
 
 ## Baseline preconditions
 
-- A stack launched by `verify.sh launch` in this run, with `state.env` sourced (`$GW`, `$GW_DEAD`, `$GW_FLEET`, `$GW_PREFIX`, `$GW_COST`, `$MOCK`, `$MOCK_B`, `$RUN_DIR`).
+- A stack launched by `verify.sh launch` in this run, with `state.env` sourced (`$GW`, `$GW_DEAD`, `$GW_FLEET`, `$GW_PREFIX`, `$GW_COST`, `$GW_EVENTS`, `$MOCK`, `$MOCK_B`, `$RUN_DIR`).
 - `verify.sh doctor "$RUN_DIR"` printed no `FAIL`.
-- Default launch settings: idle timeout 1s, request cap 4s, mock A TTFT 50ms and ITL 10ms, mock B TTFT 100ms and ITL 30ms; `$GW_FLEET` uses least-request and probes every 200ms with a threshold of 2; `$GW_PREFIX` is the same with prefix-aware routing and a load gap of 3; `$GW_COST` is the same with cost-aware routing and the default cost model; both mocks cache 200 prompt blocks of 256 bytes and add 5ms of TTFT per uncached block. Recipes that depend on these values say so.
+- Default launch settings: idle timeout 1s, request cap 4s, mock A TTFT 50ms and ITL 10ms, mock B TTFT 100ms and ITL 30ms; `$GW_FLEET` uses least-request and probes every 200ms with a threshold of 2; `$GW_PREFIX` is the same with prefix-aware routing and a load gap of 3; `$GW_COST` is the same with cost-aware routing and the default cost model; `$GW_EVENTS` is like `$GW_PREFIX` but follows the mocks' cache events; both mocks cache 200 prompt blocks of 256 bytes and add 5ms of TTFT per uncached block. Recipes that depend on these values say so.
 
 ## Driving conventions
 
@@ -36,5 +36,6 @@ Each feature file has an H1 and one paragraph on the user-visible behavior, then
 - [Request IDs](./request-ids.md): `X-Request-ID` is kept or replaced, echoed, forwarded and logged, along with `X-Worker-ID`.
 - [Routing across workers](./routing.md): `X-Worker-ID` names the routed worker, least-request balances load, and `/debug/workers` shows in-flight requests and their reserved work returning to 0.
 - [Prefix routing](./prefix-routing.md): prefix-aware can send a hot prefix to a less busy worker, while prefix-hash pins eligible prefixes to one healthy worker.
+- [Cache events](./cache-events.md): a gateway can follow what the workers report about their caches, so it notices evictions, survives a restart, and logs what other index settings would have done.
 - [Cost-aware routing](./cost-routing.md): requests go to the worker with the least estimated work, weighing a cached prefix against queued work, and reserved work returns to 0.
 - [Worker health and readiness](./health.md): a worker that fails its health checks gets no new requests until it recovers; `/readyz` is 503 when no worker is up.

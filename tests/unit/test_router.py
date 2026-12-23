@@ -285,7 +285,10 @@ def test_speculation_decides_what_routing_can_follow(speculation: str, burst: li
 
 @pytest.mark.parametrize("speculation", SPECULATIONS)
 def test_snapshot_shows_the_speculation_setting(speculation: str) -> None:
-    assert fleet("cost-aware", "a", speculation=speculation).snapshot()["index"] == {"speculation": speculation}
+    assert fleet("cost-aware", "a", speculation=speculation).snapshot()["index"] == {
+        "feed": "none",
+        "speculation": speculation,
+    }
     without = Router(Registry([Worker("a", httpx.URL("http://127.0.0.1:8000"))]), "least-request")
     assert "index" not in without.snapshot()
 

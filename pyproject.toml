@@ -14,7 +14,11 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["ruff>=0.8", "pytest>=8"]
+dev = ["ruff>=0.8", "pytest>=8", { include-group = "events" }]
+# Listening to vLLM's cache events (docs/decisions/0008-engine-cache-events.md):
+# `uv sync --no-dev --group events`. The gateway imports these only when it is
+# started with an event feed. vLLM's own environment has both.
+events = ["pyzmq>=26", "msgspec>=0.19"]
 # Plots and notebooks on your laptop: `uv sync --group analysis`.
 analysis = ["numpy>=2", "pandas>=2.2", "matplotlib>=3.9"]
 

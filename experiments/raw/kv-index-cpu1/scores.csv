@@ -1,0 +1,201 @@
+label,cache_blocks,v0_bytes,run,slice,version,feed_complete,requests,scored,picks,other_than_v0,mean_abs_error,bias,p95_over,over_by_more_than_a_block,exact
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r1,all,V0,True,2000,2000,2000,0,59.904,-59.904,0,0.0,0.064
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r1,all,V0 tokens x4,True,2000,2000,2000,208,724.448,-724.448,0,0.0,0.0595
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r1,all,V1,True,2000,2000,2000,0,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r1,all,V2,True,2000,2000,2000,0,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r1,all,V3,True,2000,2000,2000,0,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r1,all,V0 by tokenizer,True,2000,2000,,,61.44,-61.44,0,0.0,0.04
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r1,all,V3 by average,True,2000,2000,,,29.952,-29.952,0,0.0,0.532
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r1,all,V2 at lookup,True,2000,2000,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r1,burst,V0,True,245,245,245,0,62.9551,-62.9551,0,0.0,0.0163
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r1,burst,V0 tokens x4,True,245,245,245,0,62.9551,-62.9551,0,0.0,0.0163
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r1,burst,V1,True,245,245,245,0,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r1,burst,V2,True,245,245,245,0,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r1,burst,V3,True,245,245,245,0,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r1,burst,V0 by tokenizer,True,245,245,,,64,-64,0,0.0,0.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r1,burst,V3 by average,True,245,245,,,30.5633,-30.5633,0,0.0,0.5224
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r1,burst,V2 at lookup,True,245,245,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r2,all,V0,True,2000,2000,2000,0,59.904,-59.904,0,0.0,0.064
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r2,all,V0 tokens x4,True,2000,2000,2000,205,702.368,-702.368,0,0.0,0.06
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r2,all,V1,True,2000,2000,2000,0,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r2,all,V2,True,2000,2000,2000,1,6.144,-6.144,0,0.0,0.998
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r2,all,V3,True,2000,2000,2000,0,0.128,-0.128,0,0.0,0.998
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r2,all,V0 by tokenizer,True,2000,2000,,,61.44,-61.44,0,0.0,0.04
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r2,all,V3 by average,True,2000,2000,,,27.68,-27.68,0,0.0,0.5675
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r2,all,V2 at lookup,True,2000,2000,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r2,burst,V0,True,223,223,223,0,63.426,-63.426,0,0.0,0.009
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r2,burst,V0 tokens x4,True,223,223,223,0,63.426,-63.426,0,0.0,0.009
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r2,burst,V1,True,223,223,223,0,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r2,burst,V2,True,223,223,223,1,55.1031,-55.1031,0,0.0,0.9821
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r2,burst,V3,True,223,223,223,0,1.148,-1.148,0,0.0,0.9821
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r2,burst,V0 by tokenizer,True,223,223,,,64,-64,0,0.0,0.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r2,burst,V3 by average,True,223,223,,,27.5516,-27.5516,0,0.0,0.5695
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-r2,burst,V2 at lookup,True,223,223,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r1,all,V0,True,2000,2000,2000,0,115.712,-55.552,0,0.01,0.1255
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r1,all,V0 tokens x4,True,2000,2000,2000,0,115.712,-55.552,0,0.01,0.1255
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r1,all,V1,True,2000,2000,2000,0,61.44,0,0,0.01,0.98
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r1,all,V2,True,2000,2000,2000,789,2451.456,-2451.456,0,0.0,0.202
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r1,all,V3,True,2000,2000,2000,0,111.168,-51.008,0,0.01,0.193
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r1,all,V0 by tokenizer,True,2000,2000,,,116.096,-55.936,0,0.01,0.116
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r1,all,V3 by average,True,2000,2000,,,113.184,-53.024,0,0.01,0.164
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r1,all,V2 at lookup,True,2000,2000,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r1,burst,V0,True,1750,1750,1750,0,97.1337,-28.3794,0,0.0114,0.012
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r1,burst,V0 tokens x4,True,1750,1750,1750,0,97.1337,-28.3794,0,0.0114,0.012
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r1,burst,V1,True,1750,1750,1750,0,35.1086,35.1086,0,0.0114,0.9886
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r1,burst,V2,True,1750,1750,1750,789,2766.5554,-2766.5554,0,0.0,0.0994
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r1,burst,V3,True,1750,1750,1750,0,91.9406,-23.1863,0,0.0114,0.0891
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r1,burst,V0 by tokenizer,True,1750,1750,,,97.5726,-28.8183,0,0.0114,0.0011
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r1,burst,V3 by average,True,1750,1750,,,94.2446,-25.4903,0,0.0114,0.056
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r1,burst,V2 at lookup,True,1750,1750,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r2,all,V0,True,2000,2000,2000,0,109.312,-55.104,0,0.009,0.1365
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r2,all,V0 tokens x4,True,2000,2000,2000,0,109.312,-55.104,0,0.009,0.1365
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r2,all,V1,True,2000,2000,2000,0,55.296,0,0,0.009,0.982
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r2,all,V2,True,2000,2000,2000,748,2456.064,-2456.064,0,0.0,0.2005
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r2,all,V3,True,2000,2000,2000,0,104.768,-50.624,0,0.009,0.2
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r2,all,V0 by tokenizer,True,2000,2000,,,109.568,-55.424,0,0.009,0.125
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r2,all,V3 by average,True,2000,2000,,,107.168,-52.96,0,0.009,0.17
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r2,all,V2 at lookup,True,2000,2000,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r2,burst,V0,True,1750,1750,1750,0,93.3303,-31.3783,0,0.0103,0.0234
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r2,burst,V0 tokens x4,True,1750,1750,1750,0,93.3303,-31.3783,0,0.0103,0.0234
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r2,burst,V1,True,1750,1750,1750,0,31.5977,31.5977,0,0.0103,0.9897
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r2,burst,V2,True,1750,1750,1750,748,2775.3326,-2775.3326,0,0.0,0.0966
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r2,burst,V3,True,1750,1750,1750,0,88.1371,-26.2583,0,0.0103,0.096
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r2,burst,V0 by tokenizer,True,1750,1750,,,93.6229,-31.744,0,0.0103,0.0103
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r2,burst,V3 by average,True,1750,1750,,,90.88,-28.928,0,0.0103,0.0617
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,B8-r2,burst,V2 at lookup,True,1750,1750,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r1,all,V0,True,1400,1400,1400,0,178.4686,62.5371,0,0.0407,0.0536
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r1,all,V0 tokens x4,True,1400,1400,1400,6,162.0114,45.5314,0,0.0364,0.0579
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r1,all,V1,True,1400,1400,1400,0,123.0171,123.0171,0,0.0407,0.9593
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r1,all,V2,True,1400,1400,1400,28,16.4114,-5.5314,0,0.0029,0.9936
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r1,all,V3,True,1400,1400,1400,25,5.6686,5.2114,0,0.0029,0.9936
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r1,all,V0 by tokenizer,True,1400,1400,,,179.52,61.3029,0,0.0407,0.0357
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r1,all,V3 by average,True,1400,1400,,,33.92,-23.1314,0,0.0029,0.5514
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r1,all,V2 at lookup,True,1400,1400,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r1,burst,V0,True,356,356,356,0,62.9213,-62.9213,0,0.0,0.0169
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r1,burst,V0 tokens x4,True,356,356,356,0,62.9213,-62.9213,0,0.0,0.0169
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r1,burst,V1,True,356,356,356,0,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r1,burst,V2,True,356,356,356,3,43.1461,-43.1461,0,0.0,0.986
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r1,burst,V3,True,356,356,356,0,0.8989,-0.8989,0,0.0,0.986
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r1,burst,V0 by tokenizer,True,356,356,,,64,-64,0,0.0,0.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r1,burst,V3 by average,True,356,356,,,31.2809,-31.2809,0,0.0,0.5112
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r1,burst,V2 at lookup,True,356,356,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r2,all,V0,True,1400,1400,1400,0,197.4857,85.2114,0,0.0493,0.0736
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r2,all,V0 tokens x4,True,1400,1400,1400,1,193.6457,81.3714,0,0.0486,0.0743
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r2,all,V1,True,1400,1400,1400,0,144.4571,144.4571,0,0.0493,0.9507
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r2,all,V2,True,1400,1400,1400,31,24.32,-4.2971,0,0.0071,0.9879
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r2,all,V3,True,1400,1400,1400,28,10.3314,9.6914,0,0.0071,0.9879
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r2,all,V0 by tokenizer,True,1400,1400,,,199.8629,82.7429,0,0.0493,0.0357
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r2,all,V3 by average,True,1400,1400,,,36.9371,-17.3714,0,0.0057,0.5686
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r2,all,V2 at lookup,True,1400,1400,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r2,burst,V0,True,320,320,320,0,62.6,-62.6,0,0.0,0.0219
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r2,burst,V0 tokens x4,True,320,320,320,0,62.6,-62.6,0,0.0,0.0219
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r2,burst,V1,True,320,320,320,0,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r2,burst,V2,True,320,320,320,3,62.6,-62.6,0,0.0,0.9781
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r2,burst,V3,True,320,320,320,0,1.4,-1.4,0,0.0,0.9781
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r2,burst,V0 by tokenizer,True,320,320,,,64,-64,0,0.0,0.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r2,burst,V3 by average,True,320,320,,,28,-28,0,0.0,0.5625
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,U30-r2,burst,V2 at lookup,True,320,320,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r1,all,V0,True,2000,2000,2000,0,535.744,-383.552,128,0.4985,0.1045
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r1,all,V0 tokens x4,True,2000,2000,2000,0,535.744,-383.552,128,0.4985,0.1045
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r1,all,V1,True,2000,2000,2000,10,2.528,2.528,0,0.0015,0.9985
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r1,all,V2,True,2000,2000,2000,12,1.28,1.28,0,0.001,0.9845
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r1,all,V3,True,2000,2000,2000,12,1.28,1.28,0,0.001,0.9845
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r1,all,V0 by tokenizer,True,2000,2000,,,98.112,-60.096,0,0.007,0.1155
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r1,all,V3 by average,True,2000,2000,,,512.256,-374.848,128,0.4975,0.1205
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r1,all,V2 at lookup,True,2000,2000,,,0.928,0.928,0,0.0,0.9855
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r1,burst,V0,True,240,240,240,0,584.2667,-426.9333,192,0.5167,0.0458
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r1,burst,V0 tokens x4,True,240,240,240,0,584.2667,-426.9333,192,0.5167,0.0458
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r1,burst,V1,True,240,240,240,1,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r1,burst,V2,True,240,240,240,1,2.1333,2.1333,0,0.0,0.9667
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r1,burst,V3,True,240,240,240,1,2.1333,2.1333,0,0.0,0.9667
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r1,burst,V0 by tokenizer,True,240,240,,,107.7333,-59.2,0,0.0083,0.0833
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r1,burst,V3 by average,True,240,240,,,559.2,-415.2,192,0.5167,0.0667
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r1,burst,V2 at lookup,True,240,240,,,2.1333,2.1333,0,0.0,0.9667
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r2,all,V0,True,2000,2000,2000,0,562.688,-400.384,128,0.558,0.062
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r2,all,V0 tokens x4,True,2000,2000,2000,0,562.688,-400.384,128,0.558,0.062
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r2,all,V1,True,2000,2000,2000,12,1.984,1.984,0,0.002,0.998
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r2,all,V2,True,2000,2000,2000,16,6.752,-5.408,0,0.0005,0.988
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r2,all,V3,True,2000,2000,2000,13,0.8,0.544,0,0.0005,0.989
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r2,all,V0 by tokenizer,True,2000,2000,,,105.984,-67.072,0,0.007,0.0845
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r2,all,V3 by average,True,2000,2000,,,538.208,-390.816,128,0.5515,0.078
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r2,all,V2 at lookup,True,2000,2000,,,0.64,0.64,0,0.0,0.99
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r2,burst,V0,True,190,190,190,0,525.8105,-335.8316,192,0.6263,0.0316
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r2,burst,V0 tokens x4,True,190,190,190,0,525.8105,-335.8316,192,0.6263,0.0316
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r2,burst,V1,True,190,190,190,1,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r2,burst,V2,True,190,190,190,4,65.6842,-62.3158,0,0.0,0.9526
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r2,burst,V3,True,190,190,190,1,3.0316,0.3368,0,0.0,0.9632
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r2,burst,V0 by tokenizer,True,190,190,,,117.2211,-55.9158,0,0.0105,0.0737
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r2,burst,V3 by average,True,190,190,,,501.8947,-332.8,192,0.6158,0.0316
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,X-r2,burst,V2 at lookup,True,190,190,,,2.0211,2.0211,0,0.0,0.9684
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,all,V0,True,2000,1973,1973,0,117.2631,-117.2631,0,0.0,0.0968
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,all,V0 tokens x4,True,2000,1973,1973,216,716.2291,-716.2291,0,0.0,0.0887
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,all,V1,True,2000,1973,1973,1,60.7238,-60.7238,0,0.0,0.9802
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,all,V2,True,2000,1973,1973,107,6.2281,-6.2281,0,0.0,0.998
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,all,V3,True,2000,1973,1973,105,0.1298,-0.1298,0,0.0,0.998
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,all,V0 by tokenizer,True,2000,1973,,,119.4688,-119.4688,0,0.0,0.0623
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,all,V3 by average,True,2000,1973,,,26.7937,-26.7937,0,0.0,0.5813
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,all,V2 at lookup,True,2000,1973,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,burst,V0,True,310,310,310,0,62.1419,-62.1419,0,0.0,0.029
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,burst,V0 tokens x4,True,310,310,310,0,62.1419,-62.1419,0,0.0,0.029
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,burst,V1,True,310,310,310,1,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,burst,V2,True,310,310,310,27,39.6387,-39.6387,0,0.0,0.9871
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,burst,V3,True,310,310,310,25,0.8258,-0.8258,0,0.0,0.9871
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,burst,V0 by tokenizer,True,310,310,,,63.5871,-63.5871,0,0.0,0.0065
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,burst,V3 by average,True,310,310,,,24.7742,-24.7742,0,0.0,0.6129
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,burst,V2 at lookup,True,310,310,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,gateway restart,V0,True,1035,1035,1035,0,172.0889,-172.0889,0,0.0,0.0821
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,gateway restart,V0 tokens x4,True,1035,1035,1035,105,754.2106,-754.2106,0,0.0,0.0734
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,gateway restart,V1,True,1035,1035,1035,1,115.7565,-115.7565,0,0.0,0.9623
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,gateway restart,V2,True,1035,1035,1035,105,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,gateway restart,V3,True,1035,1035,1035,105,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,gateway restart,V0 by tokenizer,True,1035,1035,,,174.7478,-174.7478,0,0.0,0.0406
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,gateway restart,V3 by average,True,1035,1035,,,27.8261,-27.8261,0,0.0,0.5652
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r1,gateway restart,V2 at lookup,True,1035,1035,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,all,V0,True,2000,1973,1973,0,111.6189,-111.6189,0,0.0,0.0639
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,all,V0 tokens x4,True,2000,1973,1973,178,648.9853,-648.9853,0,0.0,0.0639
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,all,V1,True,2000,1973,1973,0,52.8089,-52.8089,0,0.0,0.9828
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,all,V2,True,2000,1973,1973,120,6.2281,-6.2281,0,0.0,0.998
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,all,V3,True,2000,1973,1973,117,0.1298,-0.1298,0,0.0,0.998
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,all,V0 by tokenizer,True,2000,1973,,,110.1591,-110.1591,0,0.0,0.0867
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,all,V3 by average,True,2000,1973,,,27.8317,-27.8317,0,0.0,0.5651
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,all,V2 at lookup,True,2000,1973,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,burst,V0,True,223,223,223,0,64,-64,0,0.0,0.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,burst,V0 tokens x4,True,223,223,223,0,64,-64,0,0.0,0.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,burst,V1,True,223,223,223,0,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,burst,V2,True,223,223,223,17,55.1031,-55.1031,0,0.0,0.9821
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,burst,V3,True,223,223,223,14,1.148,-1.148,0,0.0,0.9821
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,burst,V0 by tokenizer,True,223,223,,,62.278,-62.278,0,0.0,0.0269
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,burst,V3 by average,True,223,223,,,28.6996,-28.6996,0,0.0,0.5516
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,burst,V2 at lookup,True,223,223,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,gateway restart,V0,True,1033,1033,1033,0,159.9071,-159.9071,0,0.0,0.0445
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,gateway restart,V0 tokens x4,True,1033,1033,1033,86,703.8761,-703.8761,0,0.0,0.0445
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,gateway restart,V1,True,1033,1033,1033,0,100.8635,-100.8635,0,0.0,0.9671
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,gateway restart,V2,True,1033,1033,1033,118,2.9739,-2.9739,0,0.0,0.999
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,gateway restart,V3,True,1033,1033,1033,117,0.062,-0.062,0,0.0,0.999
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,gateway restart,V0 by tokenizer,True,1033,1033,,,158.668,-158.668,0,0.0,0.0639
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,gateway restart,V3 by average,True,1033,1033,,,29.3669,-29.3669,0,0.0,0.5411
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-gateway-restart-r2,gateway restart,V2 at lookup,True,1033,1033,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,all,V0,True,2400,2355,2400,0,63.4021,-49.5423,0,0.0047,0.124
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,all,V0 tokens x4,True,2400,2355,2400,262,778.8161,-778.8161,0,0.0,0.1227
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,all,V1,True,2400,2355,2400,0,3.1796,3.1796,0,0.0051,0.9949
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,all,V2,True,2400,2355,2400,2,43.2102,-14.186,0,0.0072,0.9834
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,all,V3,True,2400,2355,2400,1,15.11,13.9142,0,0.0072,0.9834
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,all,V0 by tokenizer,True,2400,2355,,,63.9456,-49.9771,0,0.0047,0.1045
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,all,V3 by average,True,2400,2355,,,43.183,-14.7023,0,0.0068,0.5406
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,all,V2 at lookup,True,2400,2355,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,burst,V0,True,257,257,257,0,63.0039,-63.0039,0,0.0,0.0272
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,burst,V0 tokens x4,True,257,257,257,0,63.0039,-63.0039,0,0.0,0.0272
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,burst,V1,True,257,257,257,0,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,burst,V2,True,257,257,257,1,262.9728,-262.9728,0,0.0,0.9144
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,burst,V3,True,257,257,257,0,5.4786,-5.4786,0,0.0,0.9144
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,burst,V0 by tokenizer,True,257,257,,,63.2529,-63.2529,0,0.0,0.0117
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,burst,V3 by average,True,257,257,,,36.1089,-36.1089,0,0.0,0.4358
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,burst,V2 at lookup,True,257,257,,,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,engine restart,V0,True,668,624,668,0,57.2308,-57.2308,0,0.0,0.1058
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,engine restart,V0 tokens x4,True,668,624,668,30,384.8205,-384.8205,0,0.0,0.0994
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,engine restart,V1,True,668,624,668,0,0,0,0,0.0,1.0
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,engine restart,V2,True,668,624,668,1,4.9231,-4.9231,0,0.0,0.9984
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,engine restart,V3,True,668,624,668,1,0.1026,-0.1026,0,0.0,0.9984
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,engine restart,V0 by tokenizer,True,668,624,,,60.4103,-60.4103,0,0.0,0.0561
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,engine restart,V3 by average,True,668,624,,,29.5385,-29.5385,0,0.0,0.5385
+"real vLLM 0.34.0 cache, CPU timing",3000,1394577,P2-engine-crash,engine restart,V2 at lookup,True,668,624,,,0,0,0,0.0,1.0
