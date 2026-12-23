@@ -332,6 +332,52 @@ start_route_sampler() {
   BG_PIDS+=($!)
 }
 
+# start_prometheus: for the whole job, records the metrics of the gateway and
+# both replicas once a second into $RUN_DIR/prometheus. Open it later with `make
+# observe-run`. Without PROMETHEUS_BIN (site.env) the job runs as before. The
+# recording is an extra, so a Prometheus that does not start never stops the job.
+# Job names, `worker` and the dropped label are those of
+# deploy/compose/prometheus/prometheus.yml, because the dashboard is the same.
+start_prometheus() {
+  if [[ -z ${PROMETHEUS_BIN:-} ]]; then
+    echo "PROMETHEUS_BIN is not set: no Prometheus recording"
+    return 0
+  fi
+  local port pid tries
+  # job_ports uses the first three of the job's ten ports.
+  for (( port = GW_PORT + 3; port < GW_PORT + 9; port++ )); do
+    [[ $(ss -ltn "sport = :$port") == *LISTEN* ]] || break
+  done
+  cat >prometheus.yml <<YAML
+global: {scrape_interval: 1s, scrape_timeout: 1s}
+scrape_configs:
+  - job_name: gateway
+    static_configs:
+      - targets: ["127.0.0.1:$GW_PORT"]
+  - job_name: vllm
+    static_configs:
+      - targets: ["127.0.0.1:$PORT_A"]
+        labels: {worker: replica-a}
+      - targets: ["127.0.0.1:$PORT_B"]
+        labels: {worker: replica-b}
+    metric_relabel_configs:
+      - {action: labeldrop, regex: model_name}  # the model's full path
+YAML
+  "$PROMETHEUS_BIN" --config.file=prometheus.yml --storage.tsdb.path="$RUN_DIR/prometheus" \
+    --web.listen-address="127.0.0.1:$port" >prometheus.log 2>&1 &
+  pid=$!
+  BG_PIDS+=("$pid")
+  for (( tries = 0; tries < 20; tries++ )); do
+    kill -0 "$pid" 2>/dev/null || break
+    if curl -fsS "http://127.0.0.1:$port/-/ready" >/dev/null 2>&1; then
+      echo "Prometheus records this job (port $port)"
+      return 0
+    fi
+    sleep 0.5
+  done
+  echo "warning: Prometheus did not start, so there may be no recording: see prometheus.log" >&2
+}
+
 # route_snapshot NAME: /debug/workers into routes/NAME.json once nothing is in
 # flight. Fails if the gateway does not answer, or if requests are still in
 # flight after 10 s (the snapshot is written then too).
@@ -434,7 +480,8 @@ PYTHON
 #   4. The gateway in front of both, checked under each policy
 #      (routing-check.csv, routes/bringup-*).
 # Sets GW, A and B (URLs), DEV_A and DEV_B (devices), PG_A and PG_B (process
-# groups), UUID_A and UUID_B (GPUs), and starts the GPU and route samplers.
+# groups), UUID_A and UUID_B (GPUs), and starts the GPU and route samplers and
+# Prometheus.
 bringup_replicas() {
   GATEWAY_PYTHON=${GATEWAY_PYTHON:-python}
   "$GATEWAY_PYTHON" -c 'import httpx, uvicorn' \
@@ -463,6 +510,7 @@ bringup_replicas() {
   scrape_metrics "$A/metrics" vllm-metrics-start-a.txt
   scrape_metrics "$B/metrics" vllm-metrics-start-b.txt
   start_route_sampler route-samples.csv
+  start_prometheus
   local policy
   for policy in round-robin least-request; do
     start_gateway "bringup-$policy" --worker replica-a="$A" --worker replica-b="$B" --policy "$policy"

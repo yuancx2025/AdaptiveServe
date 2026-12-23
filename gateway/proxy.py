@@ -232,7 +232,9 @@ class Proxy:
                 pool=cfg.dial_timeout,
             ),
             # No cap on open connections (as in Go); keep up to 256 idle ones.
-            limits=httpx.Limits(max_connections=None, max_keepalive_connections=256, keepalive_expiry=90),
+            limits=httpx.Limits(
+                max_connections=None, max_keepalive_connections=256, keepalive_expiry=_KEEPALIVE_EXPIRY
+            ),
             # Workers are local: ignore HTTP(S)_PROXY and .netrc, which
             # clusters often set.
             trust_env=False,
@@ -306,12 +308,14 @@ class Proxy:
         pick_start = time.perf_counter_ns()
         try:
             selection = self.picker.pick(scope, body)
-        except Exception as error:  # a broken picker means no worker, not a crash
+        except Exception as error:  # a broken picker fails this request, not the gateway
             selection = None
             pick_error = error
         rs.routing_duration_ms = (time.perf_counter_ns() - pick_start) / 1_000_000
         if selection is None:
-            await self._fail(send, rs, 503, Outcome.NO_WORKER, pick_error)
+            # A bug in the policy must not read as "every worker is down".
+            outcome = Outcome.NO_WORKER if pick_error is None else Outcome.INTERNAL_ERROR
+            await self._fail(send, rs, 503, outcome, pick_error)
             return
         rs.worker = worker = selection.worker
         rs.slot_held = True
@@ -506,6 +510,11 @@ class Proxy:
 
 
 # --- helpers
+
+# How long an idle connection to a worker may be used again. It must be shorter
+# than the worker's own limit: uvicorn, which serves vLLM, closes a connection that
+# has been idle for 5 s, and a request sent at that moment fails with a 502.
+_KEEPALIVE_EXPIRY = 4.0
 
 # How long aclose() waits for in-flight requests. Requests it waits for have
 # normally been cancelled already, so they end within milliseconds; the bound

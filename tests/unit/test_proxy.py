@@ -10,10 +10,13 @@ from typing import Any
 
 import httpx
 import pytest
+import uvicorn
 
 from gateway.app import build_app
 from gateway.cost import Work
+from gateway.metrics import Metrics
 from gateway.proxy import (
+    _KEEPALIVE_EXPIRY,
     _YIELD_EVERY_CHUNKS,
     Config,
     Hooks,
@@ -29,6 +32,7 @@ from gateway.router import Router
 from mockworker import Config as MockConfig
 from mockworker import Server as MockServer
 from tests.conftest import ChunksPerStep
+from tests.unit.test_metrics import scrape
 
 
 class Recorder:
@@ -62,6 +66,19 @@ async def not_found(scope: dict[str, Any], receive, send) -> None:
         return
     await send({"type": "http.response.start", "status": 404, "headers": []})
     await send({"type": "http.response.body", "body": b""})
+
+
+def answers(status: int):
+    """A worker that answers every request with this status, and with a body only if it is an error."""
+
+    async def app(scope: dict[str, Any], receive, send) -> None:
+        if scope["type"] != "http":
+            return
+        await read_all(receive)
+        await send({"type": "http.response.start", "status": status, "headers": []})
+        await send({"type": "http.response.body", "body": b"no" if status >= 400 else b""})
+
+    return app
 
 
 async def read_all(receive) -> bytes:
@@ -125,6 +142,14 @@ def test_adds_no_headers_of_its_own(serve) -> None:
             del c.headers[name]  # a bare client: no Accept-Encoding, no User-Agent
         assert c.post(gw + "/v1/completions", content=b"{}").status_code == 200
     assert b"accept-encoding" not in seen and b"user-agent" not in seen, seen
+
+
+def test_idle_connections_are_dropped_before_the_worker_closes_them() -> None:
+    """Otherwise a request can go out on a connection the worker is just
+    closing. Reusing one after 5.0 s of idleness failed 42 of 1,200 times."""
+    worker = uvicorn.Config(not_found).timeout_keep_alive
+    proxy = Proxy(Config(), StaticPicker(Worker("w0", httpx.URL("http://w"))))
+    assert proxy.client._transport._pool._keepalive_expiry == _KEEPALIVE_EXPIRY < worker
 
 
 def test_upstream_down_is_502(serve) -> None:
@@ -243,6 +268,7 @@ class Lifecycle:
     picked: int = 0
     status: int | None = None  # status line the client got
     task_cancelled: bool = False  # CancelledError reached the caller
+    crashed: bool = False  # an unexpected exception did
     ended_when_closed: int | None = None  # stream_end calls when aclose() returned (shutdown case)
     # Slots held when the client was handed the end of the response: from here
     # on it can send its next request. None if it never saw the end.
@@ -256,24 +282,29 @@ class Lifecycle:
 async def _run(
     cfg: Config,
     router: Router,
+    metrics: Metrics,
     *,
     body: bytes | None,
     headers: list[tuple[bytes, bytes]],
     disconnect_after: int | None,
     block_send: bool,
     block_end: bool,
+    break_send: bool,
     cancel_after_first_chunk: bool,
 ) -> Lifecycle:
     """One request through the proxy. body=None: the client never finishes
     sending it. disconnect_after: the client hangs up after this many body
     chunks (0: right after the status line). block_send: the client stops
-    reading at the first body chunk. block_end: it stops at the final message."""
+    reading at the first body chunk. block_end: it stops at the final message.
+    break_send: the server has a bug, and send() raises at the first body chunk."""
     out = Lifecycle()
     main = asyncio.current_task()
     responses: list[httpx.Response] = []
+    count = metrics.hooks()
 
     def picked(rs: RequestState) -> None:
         out.picked += 1
+        count.worker_picked(rs)
 
     def ended(rs: RequestState) -> None:
         out.ended.append(rs)
@@ -281,6 +312,7 @@ async def _run(
         others = [t for t in asyncio.all_tasks() if t is not this and t is not main and not t.done()]
         out.pending_tasks = [t.get_coro().__qualname__ for t in others]
         out.open_upstream_responses = sum(not r.is_closed for r in responses)
+        count.stream_end(rs)
 
     proxy = Proxy(cfg, router, Hooks(worker_picked=picked, stream_end=ended))
     # The one reach inside: record upstream responses, to check they are
@@ -324,6 +356,8 @@ async def _run(
         if msg.get("body"):
             chunks += 1
             first_chunk.set()
+            if break_send:
+                raise RuntimeError("bug in the server")
             if block_send:
                 await asyncio.Event().wait()  # never reads again
             if disconnect_after and chunks >= disconnect_after:
@@ -351,6 +385,8 @@ async def _run(
             await task
     except asyncio.CancelledError:
         out.task_cancelled = True
+    except ExceptionGroup:  # from the TaskGroup around the relay
+        out.crashed = True
     finally:
         await proxy.aclose()
     return out
@@ -363,8 +399,9 @@ class Case:
     picked: bool  # a worker was chosen, so a slot was reserved and must be released once
     status: int  # status line the client got
     # "mock"; "down" (health says up, nothing listens); "unhealthy" (the only
-    # worker is down, so the router has none); "broken_picker" (policy raises)
-    upstream: str = "mock"
+    # worker is down, so the router has none); "broken_picker" (policy raises);
+    # or the HTTP status that the worker answers with
+    upstream: str | int = "mock"
     cfg: dict[str, Any] = field(default_factory=dict)
     stream: bool = True
     max_tokens: int = 1000  # long enough that the stream is still running when the case acts
@@ -373,6 +410,7 @@ class Case:
     disconnect_after: int | None = None
     block_send: bool = False
     block_end: bool = False
+    break_send: bool = False
     cancel_after_first_chunk: bool = False
 
 
@@ -383,8 +421,11 @@ LIFECYCLE_CASES = [
     Case("body_too_large", Outcome.BAD_REQUEST, False, 413, cfg={"max_body_bytes": 10}),
     Case("body_too_slow", Outcome.BAD_REQUEST, False, 408, cfg={"body_timeout": 0.2}, no_body=True),
     Case("no_worker", Outcome.NO_WORKER, False, 503, upstream="unhealthy"),
-    Case("picker_raises", Outcome.NO_WORKER, False, 503, upstream="broken_picker"),
+    Case("picker_raises", Outcome.INTERNAL_ERROR, False, 503, upstream="broken_picker"),
     Case("upstream_down", Outcome.UPSTREAM_ERROR, True, 502, upstream="down"),
+    Case("completed_without_a_body", Outcome.OK, True, 200, upstream=200),
+    Case("upstream_rejects", Outcome.UPSTREAM_4XX, True, 400, upstream=400),
+    Case("upstream_fails", Outcome.UPSTREAM_5XX, True, 500, upstream=500),
     Case(
         "timeout_before_headers",
         Outcome.REQUEST_TIMEOUT,
@@ -408,16 +449,24 @@ LIFECYCLE_CASES = [
         block_end=True,
     ),
     Case("request_task_cancelled", Outcome.CANCELLED, True, 200, cancel_after_first_chunk=True),
+    Case("bug", Outcome.INTERNAL_ERROR, True, 200, break_send=True),
 ]
+
+
+def test_every_outcome_has_a_lifecycle_case() -> None:
+    assert {c.outcome for c in LIFECYCLE_CASES} == set(Outcome)
 
 
 @pytest.mark.parametrize("case", LIFECYCLE_CASES, ids=lambda c: c.id)
 def test_request_lifecycle(serve, case: Case) -> None:
     """Every path a request can end on calls stream_end exactly once, with an
     outcome, after everything the request started upstream is closed, and
-    releases the worker it reserved exactly once (none if it picked none)."""
+    releases the worker it reserved exactly once (none if it picked none).
+    /metrics counts it once, whatever the outcome."""
     if case.upstream == "down":
         url = "http://127.0.0.1:1"  # nothing listens on port 1
+    elif isinstance(case.upstream, int):
+        url = serve(answers(case.upstream), lifespan="off")
     else:
         url = serve(MockServer(MockConfig(ttft=0.02, itl=0.02)), lifespan="off")
     registry = Registry([Worker("w0", httpx.URL(url))])
@@ -438,6 +487,7 @@ def test_request_lifecycle(serve, case: Case) -> None:
         router_release(rs)
 
     router.release = counted_release  # type: ignore[method-assign]
+    metrics = Metrics(router)
     # A prompt, so the router reserves real work (prefill and decode) to release.
     request = {"model": "mock", "prompt": "word " * 200, "stream": case.stream, "max_tokens": case.max_tokens}
     body = json.dumps(request).encode()
@@ -447,11 +497,13 @@ def test_request_lifecycle(serve, case: Case) -> None:
         _run(
             Config(**case.cfg),
             router,
+            metrics,
             body=None if case.no_body else body,
             headers=headers,
             disconnect_after=case.disconnect_after,
             block_send=case.block_send,
             block_end=case.block_end,
+            break_send=case.break_send,
             cancel_after_first_chunk=case.cancel_after_first_chunk,
         )
     )
@@ -464,6 +516,7 @@ def test_request_lifecycle(serve, case: Case) -> None:
     assert got.pending_tasks == [], "stream_end ran before the request's tasks finished"
     assert got.open_upstream_responses == 0, "stream_end ran before the upstream response was closed"
     assert got.task_cancelled == case.cancel_after_first_chunk, "CancelledError must reach the caller, and only then"
+    assert got.crashed == case.break_send, "an unexpected exception must reach the server, and only then"
     if case.cancel_after_first_chunk:
         assert got.ended_when_closed == 1, "aclose() returned before the cancelled request ended"
     # A client may send its next request as soon as it sees the end of this
@@ -477,6 +530,17 @@ def test_request_lifecycle(serve, case: Case) -> None:
         assert rs.selection is not None and rs.selection.work == Work(250, case.max_tokens), rs.selection
     assert (w0.reserved_prefill_tokens, w0.reserved_decode_tokens) == (0, 0), "reserved work leaked"
     assert w0.outcomes == ({str(case.outcome): 1} if case.picked else {}), w0.outcomes
+
+    exported, outcome = scrape(metrics), str(case.outcome)
+    ok, cut = case.outcome is Outcome.OK, case.status == 200 and case.outcome is not Outcome.OK
+    assert exported.by("adaptiveserve_requests_total", "endpoint", "outcome") == {("completions", outcome): 1}
+    assert exported.by("adaptiveserve_attempts_total", "worker", "outcome") == (
+        {("w0", outcome): 1} if case.picked else {}
+    )
+    assert exported.by("adaptiveserve_streams_cut_total", "outcome") == ({(outcome,): 1} if cut else {})
+    assert exported.total("adaptiveserve_ttfb_seconds_count") == int(ok)
+    assert exported.total("adaptiveserve_worker_in_flight") == 0
+    assert not metrics._open, "a finished request is still in the open list, which would grow forever"
 
 
 def test_relay_yields_while_catching_up(serve) -> None:

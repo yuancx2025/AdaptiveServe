@@ -1,0 +1,9 @@
+# Only what the image needs. A list of what to keep cannot forget a private
+# file (runs/, deploy/slurm/site.env); a list of what to drop can.
+*
+!pyproject.toml
+!uv.lock
+!gateway/
+!mockworker/
+!deploy/compose/load.py
+**/__pycache__/

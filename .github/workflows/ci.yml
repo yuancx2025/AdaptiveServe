@@ -1,5 +1,6 @@
-# CPU-only checks: lint, unit + e2e tests (asyncio debug mode), and the smoke
-# test (mockworker + gateway over real sockets). No GPU, no vLLM.
+# CPU-only checks: lint, unit + e2e tests (asyncio debug mode), the smoke test
+# (mockworker + gateway over real sockets), and the Compose stack with its
+# dashboard. No GPU, no vLLM.
 name: ci
 
 on:
@@ -29,3 +30,21 @@ jobs:
       - run: make lint
       - run: make test
       - run: make smoke
+
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked
+      - run: make observe-test
+      - run: make observe
+      - run: make observe-check
+      - if: failure()
+        run: docker compose -f deploy/compose/compose.yaml logs --tail 50
+      - if: always()
+        run: make observe-down

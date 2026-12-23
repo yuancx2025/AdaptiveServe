@@ -14,6 +14,22 @@ Per-request overrides (headers), useful for tests and fault injection:
 With a prefix cache (off by default, see prefix_cache.py) the first token also
 waits for each uncached block of the prompt. POST /reset_prefix_cache empties
 it, like vLLM's development endpoint.
+
+With max_running set (off by default), at most that many requests run and the
+rest wait in arrival order, as in vLLM's scheduler. A stream gets its status
+line at once, even if it has to wait. A prompt is looked up in the prefix cache
+when its request gets a slot.
+
+GET /metrics has vLLM's names, labels and buckets for what the mock models: who
+runs and who waits, the prefix cache, and the queue, prefill and inter-token
+times. As in vLLM, the first two times are recorded when a request finishes, so
+never for a cancelled one, and the last with every token that is sent. An answer
+that is not streamed is made in one go and has no inter-token times.
+
+Not modelled: load does not slow the mock down. In a real engine all requests of
+a step share the GPU, so prefills delay each other and the running streams. Here
+each request takes its TTFT and ITL however many run beside it, and only waiting
+for a slot makes it slower.
 """
 
 from __future__ import annotations
@@ -21,9 +37,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 import time
+from bisect import bisect_left
 from collections.abc import Awaitable, Callable, MutableMapping
 from dataclasses import dataclass
+from itertools import islice
 from typing import Any
 
 from mockworker.prefix_cache import BLOCK_TOKENS, PrefixCache
@@ -35,6 +54,15 @@ Send = Callable[[Message], Awaitable[None]]
 
 MAX_BODY_BYTES = 8 << 20
 
+# vLLM 0.34.0's bucket bounds, in seconds.
+_REQUEST_BUCKETS = (
+    0.3, 0.5, 0.8, 1.0, 1.5, 2.0, 2.5, 5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0,
+    120.0, 240.0, 480.0, 960.0, 1920.0, 7680.0,
+)  # fmt: skip
+_TOKEN_BUCKETS = (
+    0.01, 0.025, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0, 20.0, 40.0, 80.0,
+)  # fmt: skip
+
 
 @dataclass
 class Config:
@@ -45,6 +73,7 @@ class Config:
     itl: float = 0.015
     default_tokens: int = 16
     max_tokens: int = 4096
+    max_running: int = 0  # requests that run at once, the rest wait; 0 = unlimited
     fail_after: int = 0  # 0 = never
     cache_blocks: int = 0  # prefix cache size; 0 = no cache
     prefill_per_block: float = 0.0  # added to ttft for each uncached block of the prompt
@@ -64,6 +93,58 @@ class _ClientGone(Exception):
     pass
 
 
+class _Queue:
+    """The requests in the server, in arrival order. The first max_running hold
+    a slot and the others wait. A slot is only a place in this order, so it
+    cannot be lost: every request that leaves moves the ones behind it up."""
+
+    def __init__(self, max_running: int) -> None:
+        self._size = max_running or sys.maxsize
+        self._slots: dict[asyncio.Future[float], None] = {}
+
+    @property
+    def running(self) -> int:
+        return min(len(self._slots), self._size)
+
+    @property
+    def waiting(self) -> int:
+        return len(self._slots) - self.running
+
+    def enter(self) -> asyncio.Future[float]:
+        """Adds a request. The future gives the time at which it got its slot."""
+        slot: asyncio.Future[float] = asyncio.get_running_loop().create_future()
+        self._slots[slot] = None
+        if len(self._slots) <= self._size:
+            slot.set_result(time.monotonic())
+        return slot
+
+    def leave(self, slot: asyncio.Future[float]) -> None:
+        """Removes a request, whether it ran or still waited."""
+        del self._slots[slot]
+        last = next(islice(self._slots, self._size - 1, None), None)
+        if last is not None and not last.done():
+            last.set_result(time.monotonic())
+
+
+class _Histogram:
+    def __init__(self, name: str, bounds: tuple[float, ...]) -> None:
+        self._name = name
+        self._bounds = bounds
+        self._counts = [0] * (len(bounds) + 1)  # per bucket; the last is everything above the bounds
+        self._sum = 0.0
+
+    def observe(self, seconds: float) -> None:
+        self._counts[bisect_left(self._bounds, seconds)] += 1
+        self._sum += seconds
+
+    def lines(self, labels: str) -> list[str]:
+        out, total = [f"# TYPE {self._name} histogram"], 0
+        for bound, n in zip((*self._bounds, "+Inf"), self._counts, strict=True):
+            total += n
+            out.append(f'{self._name}_bucket{{{labels},le="{bound}"}} {total}')
+        return [*out, f"{self._name}_sum{{{labels}}} {self._sum}", f"{self._name}_count{{{labels}}} {total}"]
+
+
 class Server:
     """ASGI app. Counters are only touched on the event loop thread."""
 
@@ -73,6 +154,11 @@ class Server:
         self._started = self._completed = self._cancelled = self._failed = 0
         self._seq = 0
         self.cache = PrefixCache(self.cfg.cache_blocks)
+        self._queue = _Queue(self.cfg.max_running)
+        self._start_time = time.time()
+        self._queue_time = _Histogram("vllm:request_queue_time_seconds", _REQUEST_BUCKETS)
+        self._prefill_time = _Histogram("vllm:request_prefill_time_seconds", _REQUEST_BUCKETS)
+        self._token_time = _Histogram("vllm:inter_token_latency_seconds", _TOKEN_BUCKETS)
 
     def stats(self) -> Stats:
         return Stats(self._started, self._completed, self._cancelled, self._failed)
@@ -116,8 +202,8 @@ class Server:
         self._started += 1
         fields = {"request_id": _header(scope, b"x-request-id"), "mock_id": mock_id}
 
-        blocks, uncached = self.cache.admit(_prompt(req))
-        ttft += uncached / BLOCK_TOKENS * self.cfg.prefill_per_block
+        prompt = _prompt(req)
+        blocks: list[bytes] = []
 
         # The body is fully read, so the next receive() only returns when the
         # client disconnects (or after the response is complete).
@@ -131,27 +217,43 @@ class Server:
             done, _ = await asyncio.wait({watcher}, timeout=seconds)
             return not done
 
+        arrived = time.monotonic()
+        slot = self._queue.enter()
         try:
+            if req.get("stream"):
+                # Before the slot, like vLLM: a client cannot tell from its status line that it has to wait.
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 200,
+                        "headers": [(b"content-type", b"text/event-stream"), (b"cache-control", b"no-cache")],
+                    }
+                )
+            if not slot.done():
+                await asyncio.wait({watcher, slot}, return_when=asyncio.FIRST_COMPLETED)
+            if watcher.done():  # even if it got a slot at the same moment
+                self._cancelled += 1
+                self.log.info("cancelled while waiting", extra={"fields": fields})
+                return
+            blocks, uncached = self.cache.admit(prompt)
+            ttft += uncached / BLOCK_TOKENS * self.cfg.prefill_per_block
+
             if not req.get("stream"):
-                if not await sleep(ttft + n * itl):
+                prefilled = await sleep(ttft)
+                first_token = time.monotonic()
+                if not prefilled or not await sleep(n * itl):
                     self._cancelled += 1
                     self.log.info("cancelled before response", extra={"fields": fields})
                     return
                 await _respond_json(send, 200, _full_response(mock_id, model, chat, n))
-                self._completed += 1
+                self._finish(arrived, slot.result(), first_token)
                 return
 
-            await send(
-                {
-                    "type": "http.response.start",
-                    "status": 200,
-                    "headers": [(b"content-type", b"text/event-stream"), (b"cache-control", b"no-cache")],
-                }
-            )
             if not await sleep(ttft):
                 self._cancelled += 1
                 self.log.info("cancelled during prefill", extra={"fields": fields})
                 return
+            first_token = last_token = time.monotonic()
             for i in range(n):
                 if fail_after > 0 and i == fail_after:
                     self._failed += 1
@@ -163,14 +265,24 @@ class Server:
                     self._cancelled += 1
                     self.log.info("cancelled during decode", extra={"fields": {**fields, "tokens_sent": i}})
                     return
+                if i > 0:
+                    now = time.monotonic()
+                    self._token_time.observe(now - last_token)
+                    last_token = now
                 await _send_event(send, _chunk(mock_id, model, chat, i, "length" if i == n - 1 else None))
             if (req.get("stream_options") or {}).get("include_usage"):
                 await _send_event(send, _usage_chunk(mock_id, model, chat, n))
             await send({"type": "http.response.body", "body": b"data: [DONE]\n\n", "more_body": False})
-            self._completed += 1
+            self._finish(arrived, slot.result(), first_token)
         finally:
             watcher.cancel()
+            self._queue.leave(slot)
             self.cache.free(blocks)
+
+    def _finish(self, arrived: float, got_slot: float, first_token: float) -> None:
+        self._completed += 1
+        self._queue_time.observe(got_slot - arrived)
+        self._prefill_time.observe(first_token - got_slot)
 
     def _params(self, scope: Scope) -> tuple[float, float, int]:
         ttft, itl, fail_after = self.cfg.ttft, self.cfg.itl, self.cfg.fail_after
@@ -190,25 +302,27 @@ class Server:
 
     def _metrics(self) -> str:
         """Request counters in Prometheus text format, plus the vLLM metrics
-        that the benchmark scripts read from real replicas: the two queue
-        gauges and the prefix-cache token counters. The mock has no queue:
-        every request runs as soon as it arrives."""
+        that the benchmark scripts and the dashboard read from real replicas."""
         st = self.stats()
         lines = ["# TYPE mock_requests_total counter"]
         for outcome in ("started", "completed", "cancelled", "failed"):
             lines.append(f'mock_requests_total{{outcome="{outcome}"}} {getattr(st, outcome)}')
-        running = st.started - st.completed - st.cancelled - st.failed
-        label = f'{{model_name="{self.cfg.model}"}}'
+        model = self.cfg.model.replace("\\", r"\\").replace('"', r"\"").replace("\n", r"\n")
+        labels = f'engine="0",model_name="{model}"'
         lines += [
+            "# TYPE process_start_time_seconds gauge",
+            f"process_start_time_seconds {self._start_time}",
             "# TYPE vllm:num_requests_running gauge",
-            f"vllm:num_requests_running{label} {running}",
+            f"vllm:num_requests_running{{{labels}}} {self._queue.running}",
             "# TYPE vllm:num_requests_waiting gauge",
-            f"vllm:num_requests_waiting{label} 0",
+            f"vllm:num_requests_waiting{{{labels}}} {self._queue.waiting}",
             "# TYPE vllm:prefix_cache_queries_total counter",
-            f"vllm:prefix_cache_queries_total{label} {self.cache.queried_tokens}",
+            f"vllm:prefix_cache_queries_total{{{labels}}} {self.cache.queried_tokens}",
             "# TYPE vllm:prefix_cache_hits_total counter",
-            f"vllm:prefix_cache_hits_total{label} {self.cache.hit_tokens}",
+            f"vllm:prefix_cache_hits_total{{{labels}}} {self.cache.hit_tokens}",
         ]
+        for histogram in (self._queue_time, self._prefill_time, self._token_time):
+            lines += histogram.lines(labels)
         return "\n".join(lines) + "\n"
 
 

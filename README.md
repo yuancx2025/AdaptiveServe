@@ -75,6 +75,27 @@ pass. [Plan](docs/plans/week4-cost-routing.md).
 
 [GPU-4 pilot evidence](experiments/raw/week4-pilot/) · [Frozen GPU-5 design and SIMULATED predictions](docs/reports/04-preregistered-predictions.md). **Gate passed:** 52/52 cells, 83,200/83,200 completed requests with zero failures; peak gateway CPU 30% of one core and maximum per-replica cache-estimate gap 0.67 percentage points. [Validation](docs/reports/week4/validation.json). Cost-aware improves mean per-round p95 TTFT over prefix-aware by 5.3% (P2) and 4.9% (P3) at 13 req/s; the moderate-rate P2 comparison is effectively neutral and P4 is negative. See the full report for limitations and reproduction.
 
+## Week 6 milestone (Jan 4 – Jan 10, 2027; started Dec 23, before Week 5)
+
+Gate: **one command starts the whole stack with its dashboard, on mock workers;
+`/metrics` agrees exactly with the request log; scraping disturbs nothing; and
+faults can be named from the dashboard alone.** No GPU needed.
+[Plan](docs/plans/week6-observability.md) · [Runbook](docs/runbook.md).
+
+![Week 4's GPU run on the dashboard: four policies serve the same 13 requests per second, but only two answer in time](docs/images/dashboard-week4-replay.jpg)
+
+*Week 4's GPU run replayed: round robin, least-request, prefix-aware, cost-aware.*
+
+- [x] `/metrics` on the gateway, read from the state behind `/debug/workers` ([0010](docs/decisions/0010-metrics.md))
+- [x] Mock worker with vLLM's slots, queue, prefill and inter-token metrics
+- [x] Compose stack: two mocks, gateway, load, Prometheus, Grafana (`make observe`)
+- [x] Dashboard of 13 panels, tested against a real vLLM 0.34.0 scrape and with known answers
+- [x] Six fault drills, each checked automatically (`deploy/compose/drill.py check`)
+- [x] Week 4's GPU run replayed on the dashboard (`make observe-replay`)
+- [ ] Five blind draws named from the dashboard alone (`drill.py blind`)
+- [ ] Prometheus inside a real Slurm job (written and tested in a container, not on the cluster)
+- [ ] After Week 5: rejections, the limit, `spill` and retries on the dashboard
+
 ## Architecture boundary
 
 ```
@@ -135,6 +156,10 @@ curl -s localhost:8080/debug/workers   # per worker: health, requests in flight 
 curl -s -o /dev/null -w '%{http_code}\n' localhost:8080/readyz   # 200 while any worker is up, else 503
 ```
 
+With Docker, `make observe` starts all of this with traffic, Prometheus and a
+Grafana dashboard at <http://127.0.0.1:3000> (mock data). The
+[runbook](docs/runbook.md) says how to read it, and `make observe-down` stops it.
+
 To follow each worker's prefix cache, add `--policy prefix-aware
 --prefix-index-bytes N`, where N is about four times a replica's KV cache size
 in tokens. Start the mocks with `--cache-blocks 3000 --prefill-per-block 5ms` to
@@ -170,7 +195,8 @@ process on one event loop, so that is where its limit shows first.
 | `gateway/registry.py`, `router.py`, `health.py` | Week 2: worker health and in-flight state, RR / least-request, health probes |
 | `gateway/kvindex.py` | Week 3: which prompt prefixes each worker probably has cached |
 | `gateway/cost.py` | Week 4: each request's estimated work, and the cost-aware score |
-| `gateway/admission`, `metrics` | Weeks 5–6 |
+| `gateway/metrics.py` | Week 6: what `GET /metrics` tells Prometheus |
+| `gateway/admission` | Week 5 |
 | `mockworker/` | `python -m mockworker`: CPU fake vLLM (TTFT/ITL knobs, crash injection) |
 | `tests/unit`, `tests/e2e` | per-module tests; gateway + mockworker over real sockets |
 | `learning/` | theory scripts and notes, one folder per topic |

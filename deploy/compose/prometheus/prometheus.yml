@@ -1,0 +1,24 @@
+global:
+  # Grafana cannot read this. Its data source repeats it as timeInterval, which
+  # sets the window of every rate on the dashboard. Change both together.
+  scrape_interval: 5s
+  scrape_timeout: 4s
+
+scrape_configs:
+  - job_name: gateway
+    static_configs:
+      - targets: [gateway:8080]
+
+  # `worker` must equal the ID the gateway gives this replica (--worker ID=URL).
+  # It is the only link between the gateway's view of a replica and vLLM's.
+  - job_name: vllm
+    static_configs:
+      - targets: [replica-a:8000]
+        labels: {worker: replica-a}
+      - targets: [replica-b:8000]
+        labels: {worker: replica-b}
+    metric_relabel_configs:
+      # On the cluster this label is the model's full path. Keep it out of the
+      # stored data, and so out of every screenshot.
+      - action: labeldrop
+        regex: model_name
