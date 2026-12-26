@@ -6,6 +6,11 @@
 
 Does reserving estimated prefill/decode work improve routing relative to request count and prefix locality? Two RTX PRO 6000 Blackwell Max-Q GPUs, Qwen3-8B, vLLM 0.34.0, 192k cache tokens per replica; α=0.1, βp=0.07256 and βd=1.27 ms/token. The simulator selected α on P2/P3 only before the main runs. See [preregistered predictions](04-preregistered-predictions.md). SLO 1,000 ms TTFT / 40 ms TPOT; 1,600 open-loop requests per cell; caches reset between cells. Goodput is successful SLO-meeting requests per full benchmark second.
 
+The [GPU-4 pilot](../../experiments/raw/week4-pilot/manifest.json) already ran
+at α=0.1, before the preregistration formally chose that value. The pilot
+tested no other α, so it could not have favored one. The stated reason for 0.1
+is the simulator sweep on P2 and P3.
+
 ## Gate audit
 
 All three included allocations ended with Slurm state `COMPLETED` and exit
@@ -128,14 +133,153 @@ Means of per-round statistics, not pooled percentiles. SIMULATED values are froz
 - P4 @ 5/s: cost-aware vs prefix-aware: p95 TTFT +4.5%; goodput -0.12 req/s; hit share +0.01 pp.
 - P4 @ 5/s: cost-aware vs least-request: p95 TTFT +5.1%; goodput -0.14 req/s; hit share +0.06 pp.
 
-The high-rate P2/P3 results support a modest improvement over the existing
-prefix-aware policy, not a universal improvement over locality-aware
-routing. The moderate P2 comparison is effectively neutral (one round).
-P1 under open-loop arrivals did not reproduce Week 3's closed-loop
-least-request advantage. The P4 control has essentially no reuse; balancing
-estimated work without cache affinity did not improve goodput or p95 TTFT
-relative to least-request or prefix-aware. The frozen P2/P3 alpha was not
-retuned against either control.
+### What these results support
+
+Every statement in this section is about the preregistered full-run metrics.
+The per-round values are in the
+[paired table](week4/post-hoc.md#policies-paired-by-round).
+
+- **Prefix affinity pays on P2 and P3.** Prefix-aware and cost-aware beat
+  least-request on p95 TTFT, goodput and cache hits in every round.
+- **Cost-aware and prefix-aware are not separable on tail latency.** The 5.3%
+  (P2) and 4.9% (P3) lower means come from two of three rounds. P2's paired
+  differences are -7.1%, -11.4% and +1.4%, and P3's are -9.7%, -4.4% and +0.2%.
+  Two policies that perform the same would split at least 2 to 1 in a given
+  one's favor half the time.
+- **Two small differences do repeat in all three rounds.** Cost-aware has more
+  cache hits, by 0.98 pp on P2 and 0.46 pp on P3. Its P3 goodput is higher by
+  0.02 to 0.05 req/s out of about 12.8. P2 goodput is mixed (+0.14, -0.01 and
+  +0.09 req/s).
+- **Moderate P2 is neutral.** It has one round.
+- **P1's full-run gap is a cold-start gap.** Cost-aware's p95 is 77.1% below
+  least-request's over the full run. After the warm-up the order reverses, as
+  the [P1 analysis](#p1-reverses-after-the-warm-up) shows.
+- **P4 is a consistent loss for cost-aware.** Against least-request, p95 TTFT
+  is worse in all three rounds (+5.3%, +6.0% and +3.4%), and so is goodput
+  (-0.08, -0.21 and -0.14 req/s). It also loses to prefix-aware in all three
+  rounds on both metrics. P4 has almost no reuse, so this is the control that
+  isolates balancing by estimated work.
+
+Three rounds are few. A difference with the same sign in all three is
+consistent, not proven. The frozen α was not retuned against any of these
+results.
+
+## Post-hoc analyses
+
+**None of this section was preregistered.** It explains the full-run results
+above and does not replace them. The cutoffs were chosen after seeing the data,
+so a run with a measurement window fixed in advance would be needed to confirm
+the steady-state numbers. Every number comes from the generated
+[post-hoc tables](week4/post-hoc.md) and the
+[per-cell CSV](week4/post-hoc-cells.csv).
+
+### The full-run p95 mostly measures the cold start
+
+Each cell starts with empty caches, by design, and lasts about two minutes at
+13 req/s. The first request for each prefix computes the whole prefix, so a
+queue builds while the caches fill. A p95 over 1,600 requests is set by the
+slowest 80, and on P2 at 13 req/s that queue supplies more than 80.
+
+Mean of the rounds' p95 TTFT (ms), for all requests and for those sent at
+least 30 s after the first:
+
+| Workload | Requests | round-robin | least-request | prefix-aware | cost-aware |
+|---|---|---:|---:|---:|---:|
+| P2 @ 13 | full run | 5,756 | 5,710 | 2,032 | 1,924 |
+| P2 @ 13 | after 30 s | 5,243 | 5,449 | 103 | 99 |
+| P3 @ 13 | full run | 682 | 534 | 298 | 284 |
+| P3 @ 13 | after 30 s | 343 | 308 | 175 | 169 |
+| P2 @ 8 | full run | 692 | 801 | 264 | 262 |
+| P2 @ 8 | after 30 s | 362 | 484 | 87 | 87 |
+| P1 @ 13 | full run | 450 | 472 | 123 | 108 |
+| P1 @ 13 | after 30 s | 85 | 85 | 95 | 94 |
+| P4 @ 5 | full run | 4,931 | 4,167 | 4,190 | 4,379 |
+| P4 @ 5 | after 30 s | 4,987 | 4,245 | 4,246 | 4,432 |
+
+- On P2 at 13 req/s, prefix-aware and cost-aware sent every request slower
+  than 1 s in the first 17 s, in all three rounds. After 30 s both sit near
+  100 ms, and their goodput is equal at 12.78 req/s.
+- Round robin and least-request do not recover on P2 at 13 req/s. Their p95
+  stays above 5 s, so their overload is not a cold-start effect.
+- The [cutoff table](week4/post-hoc.md#p95-ttft-ms-at-each-cutoff) shows that
+  the choice of 30 s matters little on P2 and P1. For any cutoff between 15 and
+  60 s, the two cache policies stay within 98 to 134 ms on P2 at 13 req/s.
+- P3 is still settling at 60 s (139 ms for prefix-aware and 107 ms for
+  cost-aware), so it has no steady-state number here.
+- P4 has almost no reuse, and its p95 does not fall after 30 s.
+
+After 30 s, cost-aware and prefix-aware remain inseparable: +0.5%, -3.7% and
+-7.1% on P2, and +1.5%, -6.4% and -3.1% on P3.
+
+### P1 reverses after the warm-up
+
+Least-request and round robin compute each of P1's 20 prefixes on both
+replicas, so they pay for about twice as many cold prefills. All of their
+requests slower than 300 ms were sent in the first 8 s (for least-request 90 of
+90, 98 of 98 and 76 of 76).
+
+After 30 s, least-request has the lower p95: 85 ms against 95 ms for
+prefix-aware and 94 ms for cost-aware. Prefix-aware is worse than
+least-request in all three rounds (+11.3%, +13.1% and +8.8%), and so is
+cost-aware (+9.4%, +11.9% and +9.5%). The order is the same at every cutoff
+from 15 to 60 s. Week 3's closed-loop P1 result had the same direction and a
+larger gap, with prefix-aware's p95 33% above least-request's
+([Report 03](03-prefix-routing.md)).
+
+The gap is about 10 ms. It does not make affinity a bad choice on P1, and
+affinity wins by far more on P2 and P3.
+
+### Cost-aware almost never weighed load against a cached prefix
+
+The route snapshots count the requests each policy diverted from the replica
+with the longest cached prefix because that replica was busier:
+
+| Workload | Prefix-aware (gap 8), each round | Cost-aware (α=0.1), each round |
+|---|---:|---:|
+| P2 @ 13 | 18, 12, 20 | 0, 0, 0 |
+| P3 @ 13 | 4, 5, 3 | 1, 0, 0 |
+| P2 @ 8 | 3 | 0 |
+| P1 @ 13 | 5, 7, 7 | 0, 1, 0 |
+
+Cost-aware diverted 2 of its 16,000 requests on P1 to P3. A cached prefix
+saves 222.9 ms-equivalent, and each queued cache hit adds only 9.5, so
+cost-aware leaves a cached replica only when it holds about 23 more requests
+than the other one. After the warm-up, the two replicas together held about 15
+requests at 13 req/s.
+
+So on these workloads cost-aware ran as "follow the cache". Load still decided
+where to place the 20 to 87 requests per cell that had no cached prefix, as it
+does under prefix-aware. On P2, skipping the diversions explains the extra
+cache hits: 16.7 diversions of 3,072 prefix tokens, out of 1,600 requests of
+3,264 tokens, are 0.98 pp.
+
+This experiment therefore compared "almost never leave the cache" with "leave
+at a gap of 8" on requests of one size. It did not test whether weighing
+estimated work against a cached prefix helps. That needs a workload where
+leaving the cache can pay.
+
+### P4's loss shows at every output length
+
+Cost-aware's p95 TTFT is above least-request's in every output-length band.
+Mean of rounds, in ms:
+
+| Policy | 64–191 tokens | 192–319 tokens | 320–448 tokens |
+|---|---:|---:|---:|
+| least-request | 4,171 | 4,124 | 4,188 |
+| cost-aware | 4,345 | 4,403 | 4,409 |
+
+Its median TTFT is also higher in 10, 9 and 11 of the 11 thirty-second windows
+of rounds 1, 2 and 3. In round 1 those medians move between about 230 and
+4,500 ms, and both policies peak in the same window, because they receive the
+same bursts. A queue carries over from one window to the next, so the windows
+are not independent evidence.
+
+**Hypothesis, not tested:** the ledger overstates the load of requests that are
+mostly done. It keeps a request's full prefill reserved after the prefill has
+finished, and its full `max_tokens` until the last token. On P4 that could
+misjudge which replica is less busy more often than a plain request count does.
+[ADR 0007](../decisions/0007-cost-aware-routing.md) lists the overstatement as
+a known limit.
 
 ## Figures
 
@@ -167,6 +311,10 @@ python benchmarks/week4_report.py \
   --job-status docs/reports/week4/gate-states.txt \
   --commit 527f7dd786b548c14699196ab756d91796cf74c0
 ```
+
+Add `--warmup-seconds 30` to also write the post-hoc tables. It changes none of
+the other outputs. `tests/unit/test_week4_report.py` regenerates the committed
+tables from this evidence and compares them.
 
 Evidence: [principal](../../experiments/raw/w4-main-principal/),
 [moderate](../../experiments/raw/w4-main-moderate/), and
