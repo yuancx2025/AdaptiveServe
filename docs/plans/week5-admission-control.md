@@ -241,8 +241,10 @@ two requests could take the last slot.
       over the limit.
 - [x] `sanitize.py`: keep only the last line of each entry in `errors`. For a broken
       connection, vLLM's client stores a whole traceback there, with cluster paths.
-- [ ] **Unit:** fixtures for both scripts. **Live:** a dry run with stubbed GPU tools and
-      two mocks.
+- [x] **Unit:** fixtures for both scripts. **Live:** a dry run with stubbed GPU tools and
+      two mocks. (December 29: bring-up, both drills and a short matrix, all exit 0. On the
+      mocks no engine passed 18 requests, drill 1 gave no `502` and 3 cut streams, and
+      drill 2 gave no `502`, 3 cut streams and 31 rejections of 390.)
 
 | Condition | Expected |
 | --- | --- |
