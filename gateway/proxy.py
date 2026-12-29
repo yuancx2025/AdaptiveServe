@@ -105,13 +105,18 @@ class Picker(Protocol):
     not count this one. rs.outcome may still be unset.
 
     record() counts how the request ended (rs.outcome is set). It runs last,
-    because the final write to the client can still fail."""
+    because the final write to the client can still fail.
+
+    refused() may be called at any time in between: nothing listens at the
+    worker's address, so it should get no more requests."""
 
     def pick(self, scope: Scope, body: bytes) -> Selection | None: ...
 
     def release(self, rs: RequestState) -> None: ...
 
     def record(self, rs: RequestState) -> None: ...
+
+    def refused(self, worker: Worker) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -127,6 +132,9 @@ class StaticPicker:
         pass
 
     def record(self, rs: RequestState) -> None:
+        pass
+
+    def refused(self, worker: Worker) -> None:
         pass
 
 
@@ -410,6 +418,8 @@ class Proxy:
         except httpx.ReadTimeout as e:
             await self._fail_or_truncate(send, rs, 504, Outcome.UPSTREAM_IDLE, e)
         except httpx.HTTPError as e:  # connect errors, protocol errors, resets
+            if _refused(e):
+                self.picker.refused(worker)
             await self._fail_or_truncate(send, rs, 502, Outcome.UPSTREAM_ERROR, e)
 
     async def _send(self, send: Send, message: Message) -> None:
@@ -565,6 +575,25 @@ def _relayed_outcome(status: int) -> Outcome:
     if status >= 400:
         return Outcome.UPSTREAM_4XX
     return Outcome.OK
+
+
+def _refused(err: BaseException | None) -> bool:
+    """Whether a request failed because nothing listens at the worker's
+    address. ConnectError alone does not say so: httpx also raises it when this
+    process has no file descriptors left, and taking that for a dead worker
+    would take every worker out. So look for the operating system's own answer
+    in the causes. A host name with several addresses gives a group with one
+    error per address, and all of them must have refused."""
+    if not isinstance(err, httpx.ConnectError):
+        return False
+    cause: BaseException | None = err
+    while cause is not None:
+        if isinstance(cause, BaseExceptionGroup):
+            return all(isinstance(e, ConnectionRefusedError) for e in cause.exceptions)
+        if isinstance(cause, ConnectionRefusedError):
+            return True
+        cause = cause.__cause__ or cause.__context__
+    return False
 
 
 async def _read_body(receive: Receive, limit: int) -> bytes:

@@ -166,6 +166,38 @@ def test_health_changes_are_logged(caplog) -> None:
     ]
 
 
+def test_a_refused_connection_takes_an_up_worker_out_at_once(caplog) -> None:
+    """No threshold, one transition however many requests are refused, and one
+    good probe brings it back. A worker that is not up changes nothing."""
+    reg = Registry(workers("a", "b"), fail_threshold=5)
+    a, b = reg.states
+    reg.record_probe("a", True, "up")
+    a.in_flight = 1
+    with caplog.at_level(logging.INFO, logger="gateway.registry"):
+        reg.record_refused("a")
+        reg.record_refused("a")
+        reg.record_refused("b")
+    assert (a.health, a.transitions, a.in_flight) == (Health.DOWN, 2, 1)
+    assert a.last_transition_at is not None
+    assert (b.health, b.transitions) == (Health.UNKNOWN, 0)
+    [line] = caplog.records
+    assert line.getMessage() == "worker health changed"
+    assert line.fields == {
+        "worker": "a",
+        "reason": "refused",
+        "consecutive_failures": 0,
+        "from": "up",
+        "to": "down",
+    }
+    reg.record_probe("a", True, "up")
+    assert (a.health, a.transitions) == (Health.UP, 3)
+
+
+def test_a_refusal_by_an_unknown_worker_is_logged(caplog) -> None:
+    Registry(workers("a")).record_refused("nope")  # must not raise
+    assert [r.getMessage() for r in caplog.records] == ["connection refused by an unknown worker"]
+
+
 def test_health_change_keeps_in_flight() -> None:
     reg = Registry(workers("a"), fail_threshold=1)
     a = reg.states[0]

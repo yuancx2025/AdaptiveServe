@@ -68,8 +68,8 @@ logged (`worker health changed`) and counted, and a change during a measured
 benchmark run makes the run invalid. With the defaults, fast failures and fast peers normally take about 2–4 s
 to detect. If probes consume their full timeout, budget up to about 7 s
 from the fault, including the remainder of the preceding probe round and
-two interval-plus-timeout cycles. Scheduling delays can add time. There is
-no passive mark-down from failed requests and no retry this week.
+two interval-plus-timeout cycles. Scheduling delays can add time. (Since Week 5
+a refused connection does not wait for this; see the amendment below.)
 
 ## Amendment (Dec 15, 2026): free the slot before the client sees the end
 
@@ -83,6 +83,26 @@ flight; with the early release, none did.
 One case remains. A response with a `Content-Length` ends, for the client, at
 its last byte, which the gateway relays before it learns that the upstream is
 done. Streams are chunked and not affected.
+
+## Amendment (Dec 29, 2026): a refused connection takes a worker out at once
+
+Two failed probes take 2–4 s. In that time a dead worker is the most attractive
+one: its requests fail at once, so its in-flight count stays at 0 and
+least-request keeps choosing it. Against mocks at 10 requests/s, 27 of 30
+requests failed before the exclusion (round robin: 15 of 30). In Week 2's drill
+on real vLLM it was 12 requests in 3.3 s.
+
+A refused connection is not ambiguous like a slow probe. The operating system
+says that nothing listens there. So the proxy reports it (`Picker.refused`), and
+`Registry.record_refused` marks an `up` worker `down` without waiting for the
+threshold. It counts as a health change, with reason `refused`: the prefix index
+forgets that worker's cache, and a benchmark run with one is invalid. The next
+good probe brings the worker back.
+
+Only `ConnectionRefusedError` counts. httpx raises the same `ConnectError` when
+the gateway itself has no file descriptors left, and taking that for a dead
+worker would take every worker out. Resets, timeouts and `5xx` still change
+nothing: vLLM's `/health` fails by itself when its engine dies.
 
 ## Consequences
 

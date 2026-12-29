@@ -30,7 +30,7 @@ from typing import Any
 
 from gateway.cost import NO_WORK, CostModel
 from gateway.kvindex import BLOCK_BYTES, PrefixIndex, Prompt, read_prompt
-from gateway.proxy import RequestState, RouteCandidateEvidence, RouteEvidence, Scope, Selection
+from gateway.proxy import RequestState, RouteCandidateEvidence, RouteEvidence, Scope, Selection, Worker
 from gateway.registry import Health, Registry, WorkerState
 
 
@@ -234,6 +234,9 @@ class Router:
     def record(self, rs: RequestState) -> None:
         if rs.worker is not None:
             self.registry.record_outcome(rs.worker.id, rs.outcome)
+
+    def refused(self, worker: Worker) -> None:
+        self.registry.record_refused(worker.id)
 
     def snapshot(self) -> dict[str, Any]:
         """What /debug/workers shows."""

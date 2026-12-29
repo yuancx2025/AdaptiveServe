@@ -85,7 +85,7 @@ without that limit on two GPUs (P2 and P4, identical prompts and arrival times,
 predictions committed first).** No improvement is required.
 [Plan](docs/plans/week5-admission-control.md).
 
-- [ ] A refused connection takes a worker out at once
+- [x] A refused connection takes a worker out at once ([0005](docs/decisions/0005-routing-state.md))
 - [ ] One retry on the other worker, never after the status line
 - [ ] `--max-in-flight`: a request that does not fit gets a `429` and reserves nothing
 - [ ] Simulator with the limit; predictions committed

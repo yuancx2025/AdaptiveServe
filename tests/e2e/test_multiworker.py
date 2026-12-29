@@ -24,7 +24,7 @@ from gateway.health import HealthMonitor
 from gateway.kvindex import BLOCK_BYTES, PrefixIndex
 from gateway.proxy import Config, Proxy, StaticPicker, Worker
 from gateway.registry import Registry
-from gateway.router import Affinity, Router
+from gateway.router import POLICIES, Affinity, Router
 from mockworker import Config as MockConfig
 from mockworker import Server as MockServer
 from tests.conftest import running, wait_for
@@ -218,6 +218,21 @@ def test_worker_gone_between_probes_is_502_and_releases(serve) -> None:
         assert workers(gw)["a"]["health"] == "up"
     assert complete(gw)[0] == 502
     assert drained(gw)["a"]["outcomes"] == {"upstream_error": 1}
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_dead_worker_fails_one_request_not_every_one_until_the_next_probe(serve, policy: str) -> None:
+    """b dies right after a good probe, and the next one is 60 s away. It has
+    nothing in flight, so least-request would choose it again and again."""
+    with ExitStack() as stack:
+        b = stack.enter_context(running(mock(), lifespan="off"))
+        gw = gateway(serve, policy, {"b": b, "a": serve(mock(), lifespan="off")}, interval=60, index_blocks=100)
+        assert complete(gw) == (200, "b")
+    statuses = Counter(complete(gw)[0] for _ in range(10))
+    assert statuses[502] <= 1 and statuses[200] >= 9, statuses
+    after = drained(gw)
+    if statuses[502]:
+        assert (after["b"]["health"], after["b"]["transitions"]) == ("down", 2)
 
 
 @pytest.mark.parametrize("path", ["/readyz", "/debug/workers"])

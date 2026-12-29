@@ -25,6 +25,7 @@ from gateway.proxy import (
     RequestState,
     StaticPicker,
     Worker,
+    _refused,
     _target_url,
 )
 from gateway.registry import Registry
@@ -157,6 +158,44 @@ def test_upstream_down_is_502(serve) -> None:
     r = httpx.post(gw + "/v1/completions", content=b"{}", trust_env=False)
     assert r.status_code == 502
     assert ended.wait_first().outcome is Outcome.UPSTREAM_ERROR
+
+
+def connect_error(*addresses: BaseException) -> httpx.ConnectError:
+    """What httpx raises when connecting to each of a host's addresses failed."""
+    cause = addresses[0] if len(addresses) == 1 else ExceptionGroup("multiple connection attempts failed", addresses)
+    try:
+        try:
+            raise OSError("All connection attempts failed") from cause
+        except OSError as e:
+            raise httpx.ConnectError("All connection attempts failed") from e
+    except httpx.ConnectError as e:
+        return e
+
+
+REFUSED, NO_FILES = ConnectionRefusedError(111, "refused"), OSError(24, "Too many open files")
+
+
+@pytest.mark.parametrize(
+    ("err", "want"),
+    [
+        (connect_error(REFUSED), True),
+        (connect_error(REFUSED, REFUSED), True),  # localhost is often two addresses
+        (connect_error(NO_FILES), False),  # the gateway's own fault: the worker may be fine
+        (connect_error(REFUSED, NO_FILES), False),
+        (httpx.ConnectError("Name or service not known"), False),
+        (httpx.ConnectTimeout("slow"), False),
+        (httpx.RemoteProtocolError("Server disconnected"), False),
+    ],
+)
+def test_only_a_refusal_means_that_nothing_listens(err: httpx.HTTPError, want: bool) -> None:
+    assert _refused(err) is want
+
+
+def test_the_operating_systems_refusal_is_recognized() -> None:
+    """The cases above are built by hand. This is the real thing."""
+    with pytest.raises(httpx.ConnectError) as e:
+        asyncio.run(httpx.AsyncClient(trust_env=False).get("http://127.0.0.1:1/"))
+    assert _refused(e.value)
 
 
 def test_request_timeout_before_headers_is_504(serve) -> None:

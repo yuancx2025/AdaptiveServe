@@ -138,11 +138,12 @@ only gives a least-loaded policy 3 seconds to keep choosing it.
   cache. One good probe brings it back, as now.
 - The proxy calls it only when the exception's causes include `ConnectionRefusedError`.
 
-- [ ] **Unit:** a refusal takes the worker down with one transition, and a second one
+- [x] **Unit:** a refusal takes the worker down with one transition, and a second one
       adds nothing. A `ConnectError` caused by `OSError` 24 (no file descriptors) changes
       no worker's health.
-- [ ] **E2E:** kill one of two mocks under each policy. Only requests that were already
-      connecting meet the dead worker.
+- [x] **E2E:** kill one of two mocks under each policy. Only requests that were already
+      connecting meet the dead worker. (Without the change, 5 of 10 failed under every
+      policy.)
 
 **Read closely:** the cause check. If it is wrong, a gateway that runs out of file
 descriptors reports that every replica died.
