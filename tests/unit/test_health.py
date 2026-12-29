@@ -92,14 +92,16 @@ def test_threshold_then_recovery(serve, caplog) -> None:
     with caplog.at_level(logging.INFO, logger="gateway.registry"):
         run(reg, body, interval=0.05, timeout=0.5)
 
-    seen = [(r.getMessage(), r.fields.get("from"), r.fields.get("to")) for r in caplog.records]
+    # Only the registry's: on a busy machine asyncio's debug mode also logs that a test server started slowly.
+    records = [r for r in caplog.records if r.name == "gateway.registry"]
+    seen = [(r.getMessage(), r.fields.get("from"), r.fields.get("to")) for r in records]
     assert seen == [
         ("worker health changed", "unknown", "up"),
         ("worker probe failed", None, None),  # one failure: still up
         ("worker health changed", "up", "down"),
         ("worker health changed", "down", "up"),
     ]
-    assert caplog.records[2].fields["reason"] == "status 503"
+    assert records[2].fields["reason"] == "status 503"
     assert reg.states[0].transitions == 3
 
 
