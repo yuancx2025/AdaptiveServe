@@ -1,0 +1,9 @@
+policy,diagnostics,picks,pick_cumulative_s,read_prompt_cumulative_s,record_cumulative_s,blake2b_digest_s,move_to_end_s,list_append_s,json_loads_cumulative_s,cost_aware_cumulative_s
+least-request,false,1000,1.199,0.795,0.276,0.190,0.130,0.130,0.084,
+least-request,true,1000,1.267,0.741,0.260,0.176,0.122,0.120,0.080,
+affinity-only,false,1000,1.113,0.732,0.258,0.175,0.121,0.119,0.079,
+affinity-only,true,1000,1.302,0.760,0.266,0.181,0.125,0.123,0.082,
+prefix-aware,false,1000,1.133,0.745,0.263,0.177,0.123,0.121,0.080,
+prefix-aware,true,1000,1.245,0.727,0.254,0.173,0.119,0.118,0.079,
+cost-aware,false,1000,1.188,0.727,0.255,0.173,0.119,0.118,0.078,0.056
+cost-aware,true,1000,1.338,0.729,0.256,0.173,0.120,0.118,0.079,0.058

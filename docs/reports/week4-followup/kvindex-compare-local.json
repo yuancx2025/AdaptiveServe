@@ -1,0 +1,1442 @@
+[
+  {
+    "workload": "mock_32k",
+    "policy": "least-request",
+    "diagnostics": false,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.09435450000000001,
+          "wall_p99_ms": 0.3549997599999995,
+          "cpu_p50_ms": 0.094041,
+          "cpu_p99_ms": 0.25790124999999997
+        },
+        "optimized": {
+          "wall_p50_ms": 0.0906045,
+          "wall_p99_ms": 0.27102417,
+          "cpu_p50_ms": 0.0903335,
+          "cpu_p99_ms": 0.23534466999999998
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.092396,
+          "wall_p99_ms": 0.2883433299999999,
+          "cpu_p50_ms": 0.091791,
+          "cpu_p99_ms": 0.24626167
+        },
+        "baseline": {
+          "wall_p50_ms": 0.1686665,
+          "wall_p99_ms": 2.4850974099999985,
+          "cpu_p50_ms": 0.122729,
+          "cpu_p99_ms": 0.2779913299999999
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.127625,
+          "wall_p99_ms": 0.7112861599999994,
+          "cpu_p50_ms": 0.1090835,
+          "cpu_p99_ms": 0.25986549999999986
+        },
+        "optimized": {
+          "wall_p50_ms": 0.100916,
+          "wall_p99_ms": 0.792831579999989,
+          "cpu_p50_ms": 0.0967295,
+          "cpu_p99_ms": 0.26510176
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.127625,
+    "baseline_wall_p99_ms": 0.7112861599999994,
+    "baseline_cpu_p50_ms": 0.1090835,
+    "baseline_cpu_p99_ms": 0.25986549999999986,
+    "optimized_wall_p50_ms": 0.092396,
+    "optimized_wall_p99_ms": 0.2883433299999999,
+    "optimized_cpu_p50_ms": 0.091791,
+    "optimized_cpu_p99_ms": 0.24626167
+  },
+  {
+    "workload": "mock_32k",
+    "policy": "least-request",
+    "diagnostics": true,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.098375,
+          "wall_p99_ms": 0.14755574999999999,
+          "cpu_p50_ms": 0.0981665,
+          "cpu_p99_ms": 0.13343782999999998
+        },
+        "optimized": {
+          "wall_p50_ms": 0.094708,
+          "wall_p99_ms": 0.9207880899999995,
+          "cpu_p50_ms": 0.094459,
+          "cpu_p99_ms": 0.3069886699999999
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.10872899999999999,
+          "wall_p99_ms": 1.2600771699999993,
+          "cpu_p50_ms": 0.106125,
+          "cpu_p99_ms": 0.2998605899999999
+        },
+        "baseline": {
+          "wall_p50_ms": 0.10141649999999999,
+          "wall_p99_ms": 0.35544990999999987,
+          "cpu_p50_ms": 0.10114600000000001,
+          "cpu_p99_ms": 0.25837731999999985
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.097375,
+          "wall_p99_ms": 0.28733425,
+          "cpu_p50_ms": 0.097125,
+          "cpu_p99_ms": 0.25848615999999996
+        },
+        "optimized": {
+          "wall_p50_ms": 0.0949795,
+          "wall_p99_ms": 0.24361774999999997,
+          "cpu_p50_ms": 0.09475,
+          "cpu_p99_ms": 0.16127507999999993
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.098375,
+    "baseline_wall_p99_ms": 0.28733425,
+    "baseline_cpu_p50_ms": 0.0981665,
+    "baseline_cpu_p99_ms": 0.25837731999999985,
+    "optimized_wall_p50_ms": 0.0949795,
+    "optimized_wall_p99_ms": 0.9207880899999995,
+    "optimized_cpu_p50_ms": 0.09475,
+    "optimized_cpu_p99_ms": 0.2998605899999999
+  },
+  {
+    "workload": "mock_32k",
+    "policy": "affinity-only",
+    "diagnostics": false,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.08906249999999999,
+          "wall_p99_ms": 0.16682600999999975,
+          "cpu_p50_ms": 0.088875,
+          "cpu_p99_ms": 0.15143308999999974
+        },
+        "optimized": {
+          "wall_p50_ms": 0.0845205,
+          "wall_p99_ms": 0.1651817499999999,
+          "cpu_p50_ms": 0.0842705,
+          "cpu_p99_ms": 0.14767475999999988
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.084542,
+          "wall_p99_ms": 0.18627866999999979,
+          "cpu_p50_ms": 0.084333,
+          "cpu_p99_ms": 0.15784815999999985
+        },
+        "baseline": {
+          "wall_p50_ms": 0.089167,
+          "wall_p99_ms": 0.21639273999999983,
+          "cpu_p50_ms": 0.088958,
+          "cpu_p99_ms": 0.15079143
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.088917,
+          "wall_p99_ms": 0.18628957999999995,
+          "cpu_p50_ms": 0.088709,
+          "cpu_p99_ms": 0.1610965
+        },
+        "optimized": {
+          "wall_p50_ms": 0.088167,
+          "wall_p99_ms": 0.6676774099999989,
+          "cpu_p50_ms": 0.087917,
+          "cpu_p99_ms": 0.17834208999999981
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.08906249999999999,
+    "baseline_wall_p99_ms": 0.18628957999999995,
+    "baseline_cpu_p50_ms": 0.088875,
+    "baseline_cpu_p99_ms": 0.15143308999999974,
+    "optimized_wall_p50_ms": 0.084542,
+    "optimized_wall_p99_ms": 0.18627866999999979,
+    "optimized_cpu_p50_ms": 0.084333,
+    "optimized_cpu_p99_ms": 0.15784815999999985
+  },
+  {
+    "workload": "mock_32k",
+    "policy": "affinity-only",
+    "diagnostics": true,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.097417,
+          "wall_p99_ms": 0.24010424999999996,
+          "cpu_p50_ms": 0.097208,
+          "cpu_p99_ms": 0.17504050999999993
+        },
+        "optimized": {
+          "wall_p50_ms": 0.093125,
+          "wall_p99_ms": 0.26092157999999993,
+          "cpu_p50_ms": 0.092875,
+          "cpu_p99_ms": 0.20006392999999997
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.0917705,
+          "wall_p99_ms": 0.15667075,
+          "cpu_p50_ms": 0.0915415,
+          "cpu_p99_ms": 0.13615874999999997
+        },
+        "baseline": {
+          "wall_p50_ms": 0.096208,
+          "wall_p99_ms": 0.16234266999999994,
+          "cpu_p50_ms": 0.096,
+          "cpu_p99_ms": 0.15078174999999994
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.095333,
+          "wall_p99_ms": 0.12724440999999995,
+          "cpu_p50_ms": 0.095125,
+          "cpu_p99_ms": 0.12130615999999998
+        },
+        "optimized": {
+          "wall_p50_ms": 0.091417,
+          "wall_p99_ms": 0.18322366999999995,
+          "cpu_p50_ms": 0.09125,
+          "cpu_p99_ms": 0.15274316
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.096208,
+    "baseline_wall_p99_ms": 0.16234266999999994,
+    "baseline_cpu_p50_ms": 0.096,
+    "baseline_cpu_p99_ms": 0.15078174999999994,
+    "optimized_wall_p50_ms": 0.0917705,
+    "optimized_wall_p99_ms": 0.18322366999999995,
+    "optimized_cpu_p50_ms": 0.0915415,
+    "optimized_cpu_p99_ms": 0.15274316
+  },
+  {
+    "workload": "mock_32k",
+    "policy": "prefix-aware",
+    "diagnostics": false,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.0894585,
+          "wall_p99_ms": 0.22504241,
+          "cpu_p50_ms": 0.0892915,
+          "cpu_p99_ms": 0.17990174999999994
+        },
+        "optimized": {
+          "wall_p50_ms": 0.084541,
+          "wall_p99_ms": 0.15311241999999994,
+          "cpu_p50_ms": 0.084333,
+          "cpu_p99_ms": 0.12764773999999982
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.0836045,
+          "wall_p99_ms": 0.11235940999999998,
+          "cpu_p50_ms": 0.083375,
+          "cpu_p99_ms": 0.10341866
+        },
+        "baseline": {
+          "wall_p50_ms": 0.0892915,
+          "wall_p99_ms": 0.24154574,
+          "cpu_p50_ms": 0.089083,
+          "cpu_p99_ms": 0.23046107999999998
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.09056249999999999,
+          "wall_p99_ms": 0.257317,
+          "cpu_p50_ms": 0.09035399999999999,
+          "cpu_p99_ms": 0.2263961599999999
+        },
+        "optimized": {
+          "wall_p50_ms": 0.096417,
+          "wall_p99_ms": 0.9695334199999988,
+          "cpu_p50_ms": 0.09285399999999999,
+          "cpu_p99_ms": 0.24402883999999994
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.0894585,
+    "baseline_wall_p99_ms": 0.24154574,
+    "baseline_cpu_p50_ms": 0.0892915,
+    "baseline_cpu_p99_ms": 0.2263961599999999,
+    "optimized_wall_p50_ms": 0.084541,
+    "optimized_wall_p99_ms": 0.15311241999999994,
+    "optimized_cpu_p50_ms": 0.084333,
+    "optimized_cpu_p99_ms": 0.12764773999999982
+  },
+  {
+    "workload": "mock_32k",
+    "policy": "prefix-aware",
+    "diagnostics": true,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.0959585,
+          "wall_p99_ms": 0.19792325,
+          "cpu_p50_ms": 0.09577050000000001,
+          "cpu_p99_ms": 0.17724049999999997
+        },
+        "optimized": {
+          "wall_p50_ms": 0.09339549999999999,
+          "wall_p99_ms": 0.20644517999999995,
+          "cpu_p50_ms": 0.0931875,
+          "cpu_p99_ms": 0.16264291999999997
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.09306249999999999,
+          "wall_p99_ms": 0.25803558999999965,
+          "cpu_p50_ms": 0.092833,
+          "cpu_p99_ms": 0.22318291999999995
+        },
+        "baseline": {
+          "wall_p50_ms": 0.098166,
+          "wall_p99_ms": 0.2492115,
+          "cpu_p50_ms": 0.097916,
+          "cpu_p99_ms": 0.19072157999999972
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.096209,
+          "wall_p99_ms": 0.28481309,
+          "cpu_p50_ms": 0.096,
+          "cpu_p99_ms": 0.24267666999999996
+        },
+        "optimized": {
+          "wall_p50_ms": 0.0930205,
+          "wall_p99_ms": 0.5137404199999995,
+          "cpu_p50_ms": 0.0927915,
+          "cpu_p99_ms": 0.25919158
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.096209,
+    "baseline_wall_p99_ms": 0.2492115,
+    "baseline_cpu_p50_ms": 0.096,
+    "baseline_cpu_p99_ms": 0.19072157999999972,
+    "optimized_wall_p50_ms": 0.09306249999999999,
+    "optimized_wall_p99_ms": 0.25803558999999965,
+    "optimized_cpu_p50_ms": 0.092833,
+    "optimized_cpu_p99_ms": 0.22318291999999995
+  },
+  {
+    "workload": "mock_32k",
+    "policy": "cost-aware",
+    "diagnostics": false,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.092959,
+          "wall_p99_ms": 0.26291783,
+          "cpu_p50_ms": 0.09275,
+          "cpu_p99_ms": 0.24429283000000002
+        },
+        "optimized": {
+          "wall_p50_ms": 0.088396,
+          "wall_p99_ms": 0.21305267,
+          "cpu_p50_ms": 0.0881875,
+          "cpu_p99_ms": 0.16791758999999992
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.09135399999999999,
+          "wall_p99_ms": 0.4061531599999997,
+          "cpu_p50_ms": 0.09110399999999999,
+          "cpu_p99_ms": 0.26399174999999997
+        },
+        "baseline": {
+          "wall_p50_ms": 0.09325,
+          "wall_p99_ms": 0.2087493399999996,
+          "cpu_p50_ms": 0.09302099999999999,
+          "cpu_p99_ms": 0.18334907999999997
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.094312,
+          "wall_p99_ms": 0.2335403299999999,
+          "cpu_p50_ms": 0.094083,
+          "cpu_p99_ms": 0.16652773999999992
+        },
+        "optimized": {
+          "wall_p50_ms": 0.08835399999999999,
+          "wall_p99_ms": 0.22915207999999998,
+          "cpu_p50_ms": 0.088125,
+          "cpu_p99_ms": 0.17655999999999994
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.09325,
+    "baseline_wall_p99_ms": 0.2335403299999999,
+    "baseline_cpu_p50_ms": 0.09302099999999999,
+    "baseline_cpu_p99_ms": 0.18334907999999997,
+    "optimized_wall_p50_ms": 0.088396,
+    "optimized_wall_p99_ms": 0.22915207999999998,
+    "optimized_cpu_p50_ms": 0.0881875,
+    "optimized_cpu_p99_ms": 0.17655999999999994
+  },
+  {
+    "workload": "mock_32k",
+    "policy": "cost-aware",
+    "diagnostics": true,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.1009795,
+          "wall_p99_ms": 0.17272606999999976,
+          "cpu_p50_ms": 0.10075,
+          "cpu_p99_ms": 0.16249583999999978
+        },
+        "optimized": {
+          "wall_p50_ms": 0.093833,
+          "wall_p99_ms": 0.12005225999999998,
+          "cpu_p50_ms": 0.09360450000000001,
+          "cpu_p99_ms": 0.11708342000000001
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.094875,
+          "wall_p99_ms": 0.18179707999999994,
+          "cpu_p50_ms": 0.094667,
+          "cpu_p99_ms": 0.13668533
+        },
+        "baseline": {
+          "wall_p50_ms": 0.100604,
+          "wall_p99_ms": 0.22260674999999985,
+          "cpu_p50_ms": 0.1003955,
+          "cpu_p99_ms": 0.16814083999999987
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.09868750000000001,
+          "wall_p99_ms": 0.2010011599999997,
+          "cpu_p50_ms": 0.098459,
+          "cpu_p99_ms": 0.15679624999999972
+        },
+        "optimized": {
+          "wall_p50_ms": 0.095583,
+          "wall_p99_ms": 0.22064582999999988,
+          "cpu_p50_ms": 0.095375,
+          "cpu_p99_ms": 0.15733398999999978
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.100604,
+    "baseline_wall_p99_ms": 0.2010011599999997,
+    "baseline_cpu_p50_ms": 0.1003955,
+    "baseline_cpu_p99_ms": 0.16249583999999978,
+    "optimized_wall_p50_ms": 0.094875,
+    "optimized_wall_p99_ms": 0.18179707999999994,
+    "optimized_cpu_p50_ms": 0.094667,
+    "optimized_cpu_p99_ms": 0.13668533
+  },
+  {
+    "workload": "mixed_32k",
+    "policy": "least-request",
+    "diagnostics": false,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.0966455,
+          "wall_p99_ms": 0.25040008999999996,
+          "cpu_p50_ms": 0.096021,
+          "cpu_p99_ms": 0.23145883
+        },
+        "optimized": {
+          "wall_p50_ms": 0.08931249999999999,
+          "wall_p99_ms": 0.26866992,
+          "cpu_p50_ms": 0.08906249999999999,
+          "cpu_p99_ms": 0.21051874999999998
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.0889165,
+          "wall_p99_ms": 0.16929642,
+          "cpu_p50_ms": 0.088729,
+          "cpu_p99_ms": 0.1504945799999999
+        },
+        "baseline": {
+          "wall_p50_ms": 0.088917,
+          "wall_p99_ms": 0.12225541,
+          "cpu_p50_ms": 0.0886875,
+          "cpu_p99_ms": 0.12063915999999998
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.08831249999999999,
+          "wall_p99_ms": 0.11624274999999987,
+          "cpu_p50_ms": 0.088125,
+          "cpu_p99_ms": 0.11599216999999987
+        },
+        "optimized": {
+          "wall_p50_ms": 0.088167,
+          "wall_p99_ms": 0.17112917,
+          "cpu_p50_ms": 0.087917,
+          "cpu_p99_ms": 0.14997698999999984
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.088917,
+    "baseline_wall_p99_ms": 0.12225541,
+    "baseline_cpu_p50_ms": 0.0886875,
+    "baseline_cpu_p99_ms": 0.12063915999999998,
+    "optimized_wall_p50_ms": 0.0889165,
+    "optimized_wall_p99_ms": 0.17112917,
+    "optimized_cpu_p50_ms": 0.088729,
+    "optimized_cpu_p99_ms": 0.1504945799999999
+  },
+  {
+    "workload": "mixed_32k",
+    "policy": "least-request",
+    "diagnostics": true,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.09475,
+          "wall_p99_ms": 0.12882099999999996,
+          "cpu_p50_ms": 0.094542,
+          "cpu_p99_ms": 0.12749966999999995
+        },
+        "optimized": {
+          "wall_p50_ms": 0.0934795,
+          "wall_p99_ms": 0.12272132999999999,
+          "cpu_p50_ms": 0.0932915,
+          "cpu_p99_ms": 0.12035383999999998
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.092583,
+          "wall_p99_ms": 0.12223157999999994,
+          "cpu_p50_ms": 0.092416,
+          "cpu_p99_ms": 0.12202258999999994
+        },
+        "baseline": {
+          "wall_p50_ms": 0.094458,
+          "wall_p99_ms": 0.12139041999999999,
+          "cpu_p50_ms": 0.094209,
+          "cpu_p99_ms": 0.12122341999999998
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.093708,
+          "wall_p99_ms": 0.12304475,
+          "cpu_p50_ms": 0.0935,
+          "cpu_p99_ms": 0.12287792
+        },
+        "optimized": {
+          "wall_p50_ms": 0.09252099999999999,
+          "wall_p99_ms": 0.11761674999999996,
+          "cpu_p50_ms": 0.09231249999999999,
+          "cpu_p99_ms": 0.11745074999999996
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.094458,
+    "baseline_wall_p99_ms": 0.12304475,
+    "baseline_cpu_p50_ms": 0.094209,
+    "baseline_cpu_p99_ms": 0.12287792,
+    "optimized_wall_p50_ms": 0.092583,
+    "optimized_wall_p99_ms": 0.12223157999999994,
+    "optimized_cpu_p50_ms": 0.092416,
+    "optimized_cpu_p99_ms": 0.12035383999999998
+  },
+  {
+    "workload": "mixed_32k",
+    "policy": "affinity-only",
+    "diagnostics": false,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.087,
+          "wall_p99_ms": 0.10909573999999995,
+          "cpu_p50_ms": 0.086792,
+          "cpu_p99_ms": 0.10290657999999989
+        },
+        "optimized": {
+          "wall_p50_ms": 0.083167,
+          "wall_p99_ms": 0.10701749999999999,
+          "cpu_p50_ms": 0.08297950000000001,
+          "cpu_p99_ms": 0.10214758999999994
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.083834,
+          "wall_p99_ms": 0.10823065999999998,
+          "cpu_p50_ms": 0.083625,
+          "cpu_p99_ms": 0.10133874999999992
+        },
+        "baseline": {
+          "wall_p50_ms": 0.0888545,
+          "wall_p99_ms": 0.15820683999999996,
+          "cpu_p50_ms": 0.088625,
+          "cpu_p99_ms": 0.13767851
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.08989549999999999,
+          "wall_p99_ms": 0.11696940999999998,
+          "cpu_p50_ms": 0.0896875,
+          "cpu_p99_ms": 0.11244198999999998
+        },
+        "optimized": {
+          "wall_p50_ms": 0.09164549999999999,
+          "wall_p99_ms": 0.18936740999999982,
+          "cpu_p50_ms": 0.0914375,
+          "cpu_p99_ms": 0.1707134199999999
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.0888545,
+    "baseline_wall_p99_ms": 0.11696940999999998,
+    "baseline_cpu_p50_ms": 0.088625,
+    "baseline_cpu_p99_ms": 0.11244198999999998,
+    "optimized_wall_p50_ms": 0.083834,
+    "optimized_wall_p99_ms": 0.10823065999999998,
+    "optimized_cpu_p50_ms": 0.083625,
+    "optimized_cpu_p99_ms": 0.10214758999999994
+  },
+  {
+    "workload": "mixed_32k",
+    "policy": "affinity-only",
+    "diagnostics": true,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.096125,
+          "wall_p99_ms": 0.1277525,
+          "cpu_p50_ms": 0.095917,
+          "cpu_p99_ms": 0.12388249999999999
+        },
+        "optimized": {
+          "wall_p50_ms": 0.094125,
+          "wall_p99_ms": 0.1343662499999999,
+          "cpu_p50_ms": 0.0939165,
+          "cpu_p99_ms": 0.13407866999999996
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.0945835,
+          "wall_p99_ms": 0.13258342,
+          "cpu_p50_ms": 0.094333,
+          "cpu_p99_ms": 0.12792657999999998
+        },
+        "baseline": {
+          "wall_p50_ms": 0.1123335,
+          "wall_p99_ms": 1.6997308299999998,
+          "cpu_p50_ms": 0.1110415,
+          "cpu_p99_ms": 0.35295850999999995
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.0986455,
+          "wall_p99_ms": 0.23286940999999997,
+          "cpu_p50_ms": 0.098417,
+          "cpu_p99_ms": 0.20955949999999998
+        },
+        "optimized": {
+          "wall_p50_ms": 0.096917,
+          "wall_p99_ms": 0.23255707999999997,
+          "cpu_p50_ms": 0.09668750000000001,
+          "cpu_p99_ms": 0.22527607999999993
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.0986455,
+    "baseline_wall_p99_ms": 0.23286940999999997,
+    "baseline_cpu_p50_ms": 0.098417,
+    "baseline_cpu_p99_ms": 0.20955949999999998,
+    "optimized_wall_p50_ms": 0.0945835,
+    "optimized_wall_p99_ms": 0.1343662499999999,
+    "optimized_cpu_p50_ms": 0.094333,
+    "optimized_cpu_p99_ms": 0.13407866999999996
+  },
+  {
+    "workload": "mixed_32k",
+    "policy": "prefix-aware",
+    "diagnostics": false,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.0896875,
+          "wall_p99_ms": 0.3234474099999999,
+          "cpu_p50_ms": 0.0895,
+          "cpu_p99_ms": 0.24571491999999995
+        },
+        "optimized": {
+          "wall_p50_ms": 0.0865415,
+          "wall_p99_ms": 0.13131475999999997,
+          "cpu_p50_ms": 0.086312,
+          "cpu_p99_ms": 0.11988749999999998
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.088209,
+          "wall_p99_ms": 0.170437,
+          "cpu_p50_ms": 0.088,
+          "cpu_p99_ms": 0.1450974999999998
+        },
+        "baseline": {
+          "wall_p50_ms": 0.08914549999999999,
+          "wall_p99_ms": 0.13287007999999997,
+          "cpu_p50_ms": 0.088917,
+          "cpu_p99_ms": 0.12625582999999999
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.08872949999999999,
+          "wall_p99_ms": 0.1345355899999999,
+          "cpu_p50_ms": 0.0885,
+          "cpu_p99_ms": 0.13117540999999994
+        },
+        "optimized": {
+          "wall_p50_ms": 0.084646,
+          "wall_p99_ms": 0.11050417,
+          "cpu_p50_ms": 0.0844585,
+          "cpu_p99_ms": 0.10714957999999998
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.08914549999999999,
+    "baseline_wall_p99_ms": 0.1345355899999999,
+    "baseline_cpu_p50_ms": 0.088917,
+    "baseline_cpu_p99_ms": 0.13117540999999994,
+    "optimized_wall_p50_ms": 0.0865415,
+    "optimized_wall_p99_ms": 0.13131475999999997,
+    "optimized_cpu_p50_ms": 0.086312,
+    "optimized_cpu_p99_ms": 0.11988749999999998
+  },
+  {
+    "workload": "mixed_32k",
+    "policy": "prefix-aware",
+    "diagnostics": true,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.094542,
+          "wall_p99_ms": 0.12061466999999997,
+          "cpu_p50_ms": 0.094291,
+          "cpu_p99_ms": 0.11810299999999997
+        },
+        "optimized": {
+          "wall_p50_ms": 0.0911665,
+          "wall_p99_ms": 0.11634233,
+          "cpu_p50_ms": 0.0909585,
+          "cpu_p99_ms": 0.11509383
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.09125,
+          "wall_p99_ms": 0.11421592,
+          "cpu_p50_ms": 0.0910415,
+          "cpu_p99_ms": 0.11400792
+        },
+        "baseline": {
+          "wall_p50_ms": 0.094291,
+          "wall_p99_ms": 0.11976549999999994,
+          "cpu_p50_ms": 0.094083,
+          "cpu_p99_ms": 0.11959824999999995
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.0942295,
+          "wall_p99_ms": 0.11708759,
+          "cpu_p50_ms": 0.094,
+          "cpu_p99_ms": 0.11683940999999999
+        },
+        "optimized": {
+          "wall_p50_ms": 0.091375,
+          "wall_p99_ms": 0.115709,
+          "cpu_p50_ms": 0.09114549999999999,
+          "cpu_p99_ms": 0.11545982
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.094291,
+    "baseline_wall_p99_ms": 0.11976549999999994,
+    "baseline_cpu_p50_ms": 0.094083,
+    "baseline_cpu_p99_ms": 0.11810299999999997,
+    "optimized_wall_p50_ms": 0.09125,
+    "optimized_wall_p99_ms": 0.115709,
+    "optimized_cpu_p50_ms": 0.0910415,
+    "optimized_cpu_p99_ms": 0.11509383
+  },
+  {
+    "workload": "mixed_32k",
+    "policy": "cost-aware",
+    "diagnostics": false,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.0915415,
+          "wall_p99_ms": 0.11850958999999998,
+          "cpu_p50_ms": 0.0912915,
+          "cpu_p99_ms": 0.11829782999999999
+        },
+        "optimized": {
+          "wall_p50_ms": 0.0883545,
+          "wall_p99_ms": 0.11456032999999999,
+          "cpu_p50_ms": 0.088125,
+          "cpu_p99_ms": 0.11082740999999997
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.087416,
+          "wall_p99_ms": 0.11438459,
+          "cpu_p50_ms": 0.087167,
+          "cpu_p99_ms": 0.11042290999999996
+        },
+        "baseline": {
+          "wall_p50_ms": 0.090708,
+          "wall_p99_ms": 0.11483884,
+          "cpu_p50_ms": 0.09047949999999999,
+          "cpu_p99_ms": 0.11067083999999996
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.090625,
+          "wall_p99_ms": 0.11279041999999996,
+          "cpu_p50_ms": 0.090416,
+          "cpu_p99_ms": 0.11097407999999995
+        },
+        "optimized": {
+          "wall_p50_ms": 0.0875,
+          "wall_p99_ms": 0.10869249999999994,
+          "cpu_p50_ms": 0.0872915,
+          "cpu_p99_ms": 0.10782458999999993
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.090708,
+    "baseline_wall_p99_ms": 0.11483884,
+    "baseline_cpu_p50_ms": 0.09047949999999999,
+    "baseline_cpu_p99_ms": 0.11097407999999995,
+    "optimized_wall_p50_ms": 0.0875,
+    "optimized_wall_p99_ms": 0.11438459,
+    "optimized_cpu_p50_ms": 0.0872915,
+    "optimized_cpu_p99_ms": 0.11042290999999996
+  },
+  {
+    "workload": "mixed_32k",
+    "policy": "cost-aware",
+    "diagnostics": true,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.0973125,
+          "wall_p99_ms": 0.12089124999999998,
+          "cpu_p50_ms": 0.097084,
+          "cpu_p99_ms": 0.12072299999999998
+        },
+        "optimized": {
+          "wall_p50_ms": 0.094542,
+          "wall_p99_ms": 0.12208775,
+          "cpu_p50_ms": 0.09435450000000001,
+          "cpu_p99_ms": 0.11697073999999995
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.09725,
+          "wall_p99_ms": 0.14567641999999997,
+          "cpu_p50_ms": 0.097021,
+          "cpu_p99_ms": 0.1361339299999999
+        },
+        "baseline": {
+          "wall_p50_ms": 0.102042,
+          "wall_p99_ms": 0.36046333999999947,
+          "cpu_p50_ms": 0.1018125,
+          "cpu_p99_ms": 0.26034649
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.1,
+          "wall_p99_ms": 0.16659323999999995,
+          "cpu_p50_ms": 0.09975,
+          "cpu_p99_ms": 0.14406908
+        },
+        "optimized": {
+          "wall_p50_ms": 0.098583,
+          "wall_p99_ms": 0.2547099199999999,
+          "cpu_p50_ms": 0.098375,
+          "cpu_p99_ms": 0.24965874999999998
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.1,
+    "baseline_wall_p99_ms": 0.16659323999999995,
+    "baseline_cpu_p50_ms": 0.09975,
+    "baseline_cpu_p99_ms": 0.14406908,
+    "optimized_wall_p50_ms": 0.09725,
+    "optimized_wall_p99_ms": 0.14567641999999997,
+    "optimized_cpu_p50_ms": 0.097021,
+    "optimized_cpu_p99_ms": 0.1361339299999999
+  },
+  {
+    "workload": "cold_32k",
+    "policy": "least-request",
+    "diagnostics": false,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.090958,
+          "wall_p99_ms": 0.19795615999999996,
+          "cpu_p50_ms": 0.09075,
+          "cpu_p99_ms": 0.18275216999999996
+        },
+        "optimized": {
+          "wall_p50_ms": 0.0902085,
+          "wall_p99_ms": 0.12384799999999999,
+          "cpu_p50_ms": 0.09,
+          "cpu_p99_ms": 0.12192574999999999
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.092333,
+          "wall_p99_ms": 0.1341550899999998,
+          "cpu_p50_ms": 0.092063,
+          "cpu_p99_ms": 0.13254849999999999
+        },
+        "baseline": {
+          "wall_p50_ms": 0.09475,
+          "wall_p99_ms": 0.12265541999999997,
+          "cpu_p50_ms": 0.0945415,
+          "cpu_p99_ms": 0.12240624999999997
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.0967505,
+          "wall_p99_ms": 0.14966290999999998,
+          "cpu_p50_ms": 0.0965,
+          "cpu_p99_ms": 0.14871566
+        },
+        "optimized": {
+          "wall_p50_ms": 0.095417,
+          "wall_p99_ms": 0.13950841999999986,
+          "cpu_p50_ms": 0.095167,
+          "cpu_p99_ms": 0.13830532999999998
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.09475,
+    "baseline_wall_p99_ms": 0.14966290999999998,
+    "baseline_cpu_p50_ms": 0.0945415,
+    "baseline_cpu_p99_ms": 0.14871566,
+    "optimized_wall_p50_ms": 0.092333,
+    "optimized_wall_p99_ms": 0.1341550899999998,
+    "optimized_cpu_p50_ms": 0.092063,
+    "optimized_cpu_p99_ms": 0.13254849999999999
+  },
+  {
+    "workload": "cold_32k",
+    "policy": "least-request",
+    "diagnostics": true,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.1045835,
+          "wall_p99_ms": 0.25817365999999997,
+          "cpu_p50_ms": 0.10435449999999999,
+          "cpu_p99_ms": 0.24963241999999994
+        },
+        "optimized": {
+          "wall_p50_ms": 0.1033335,
+          "wall_p99_ms": 0.14406282999999998,
+          "cpu_p50_ms": 0.10310449999999999,
+          "cpu_p99_ms": 0.14177082999999996
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.10225,
+          "wall_p99_ms": 0.26206457999999994,
+          "cpu_p50_ms": 0.102041,
+          "cpu_p99_ms": 0.25377175999999996
+        },
+        "baseline": {
+          "wall_p50_ms": 0.10314599999999999,
+          "wall_p99_ms": 0.14834616999999997,
+          "cpu_p50_ms": 0.102875,
+          "cpu_p99_ms": 0.14673532999999994
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.103625,
+          "wall_p99_ms": 0.17397141999999993,
+          "cpu_p50_ms": 0.1033335,
+          "cpu_p99_ms": 0.15765374999999995
+        },
+        "optimized": {
+          "wall_p50_ms": 0.102667,
+          "wall_p99_ms": 0.14937583000000001,
+          "cpu_p50_ms": 0.1024585,
+          "cpu_p99_ms": 0.14437708
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.103625,
+    "baseline_wall_p99_ms": 0.17397141999999993,
+    "baseline_cpu_p50_ms": 0.1033335,
+    "baseline_cpu_p99_ms": 0.15765374999999995,
+    "optimized_wall_p50_ms": 0.102667,
+    "optimized_wall_p99_ms": 0.14937583000000001,
+    "optimized_cpu_p50_ms": 0.1024585,
+    "optimized_cpu_p99_ms": 0.14437708
+  },
+  {
+    "workload": "cold_32k",
+    "policy": "affinity-only",
+    "diagnostics": false,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.0964165,
+          "wall_p99_ms": 0.13566783000000002,
+          "cpu_p50_ms": 0.0961665,
+          "cpu_p99_ms": 0.13446676
+        },
+        "optimized": {
+          "wall_p50_ms": 0.090583,
+          "wall_p99_ms": 0.11805308999999999,
+          "cpu_p50_ms": 0.09039549999999999,
+          "cpu_p99_ms": 0.11605866
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.088875,
+          "wall_p99_ms": 0.12069616999999996,
+          "cpu_p50_ms": 0.0886665,
+          "cpu_p99_ms": 0.12008675999999999
+        },
+        "baseline": {
+          "wall_p50_ms": 0.0907085,
+          "wall_p99_ms": 0.11837832999999999,
+          "cpu_p50_ms": 0.0905,
+          "cpu_p99_ms": 0.11817074999999999
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.0900205,
+          "wall_p99_ms": 0.11921357999999999,
+          "cpu_p50_ms": 0.0897915,
+          "cpu_p99_ms": 0.11772049999999998
+        },
+        "optimized": {
+          "wall_p50_ms": 0.089708,
+          "wall_p99_ms": 0.11850332999999999,
+          "cpu_p50_ms": 0.0895,
+          "cpu_p99_ms": 0.11825332999999999
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.0907085,
+    "baseline_wall_p99_ms": 0.11921357999999999,
+    "baseline_cpu_p50_ms": 0.0905,
+    "baseline_cpu_p99_ms": 0.11817074999999999,
+    "optimized_wall_p50_ms": 0.089708,
+    "optimized_wall_p99_ms": 0.11850332999999999,
+    "optimized_cpu_p50_ms": 0.0895,
+    "optimized_cpu_p99_ms": 0.11825332999999999
+  },
+  {
+    "workload": "cold_32k",
+    "policy": "affinity-only",
+    "diagnostics": true,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.09875,
+          "wall_p99_ms": 0.24663023999999986,
+          "cpu_p50_ms": 0.098542,
+          "cpu_p99_ms": 0.23473648999999996
+        },
+        "optimized": {
+          "wall_p50_ms": 0.13179200000000002,
+          "wall_p99_ms": 4.248899339999994,
+          "cpu_p50_ms": 0.124333,
+          "cpu_p99_ms": 0.39300615999999977
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.212542,
+          "wall_p99_ms": 1.2020712499999955,
+          "cpu_p50_ms": 0.19962449999999998,
+          "cpu_p99_ms": 0.3992242499999999
+        },
+        "baseline": {
+          "wall_p50_ms": 0.1702085,
+          "wall_p99_ms": 0.8129075899999989,
+          "cpu_p50_ms": 0.1520415,
+          "cpu_p99_ms": 0.4222603299999997
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.126354,
+          "wall_p99_ms": 0.7060837499999968,
+          "cpu_p50_ms": 0.119979,
+          "cpu_p99_ms": 0.36031850999999987
+        },
+        "optimized": {
+          "wall_p50_ms": 0.1043335,
+          "wall_p99_ms": 0.27653106999999993,
+          "cpu_p50_ms": 0.104125,
+          "cpu_p99_ms": 0.26976249999999996
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.126354,
+    "baseline_wall_p99_ms": 0.7060837499999968,
+    "baseline_cpu_p50_ms": 0.119979,
+    "baseline_cpu_p99_ms": 0.36031850999999987,
+    "optimized_wall_p50_ms": 0.13179200000000002,
+    "optimized_wall_p99_ms": 1.2020712499999955,
+    "optimized_cpu_p50_ms": 0.124333,
+    "optimized_cpu_p99_ms": 0.39300615999999977
+  },
+  {
+    "workload": "cold_32k",
+    "policy": "prefix-aware",
+    "diagnostics": false,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.0970625,
+          "wall_p99_ms": 0.25151475999999956,
+          "cpu_p50_ms": 0.096854,
+          "cpu_p99_ms": 0.24476124999999999
+        },
+        "optimized": {
+          "wall_p50_ms": 0.095958,
+          "wall_p99_ms": 0.5087988299999996,
+          "cpu_p50_ms": 0.095708,
+          "cpu_p99_ms": 0.27992033000000005
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.09075,
+          "wall_p99_ms": 0.13568499999999994,
+          "cpu_p50_ms": 0.09056249999999999,
+          "cpu_p99_ms": 0.12530966999999993
+        },
+        "baseline": {
+          "wall_p50_ms": 0.0943125,
+          "wall_p99_ms": 0.3555355099999993,
+          "cpu_p50_ms": 0.094125,
+          "cpu_p99_ms": 0.26394749999999995
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.0948125,
+          "wall_p99_ms": 0.1890259999999999,
+          "cpu_p50_ms": 0.094583,
+          "cpu_p99_ms": 0.16562424999999997
+        },
+        "optimized": {
+          "wall_p50_ms": 0.09106249999999999,
+          "wall_p99_ms": 0.19436842,
+          "cpu_p50_ms": 0.0908335,
+          "cpu_p99_ms": 0.17957683999999996
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.0948125,
+    "baseline_wall_p99_ms": 0.25151475999999956,
+    "baseline_cpu_p50_ms": 0.094583,
+    "baseline_cpu_p99_ms": 0.24476124999999999,
+    "optimized_wall_p50_ms": 0.09106249999999999,
+    "optimized_wall_p99_ms": 0.19436842,
+    "optimized_cpu_p50_ms": 0.0908335,
+    "optimized_cpu_p99_ms": 0.17957683999999996
+  },
+  {
+    "workload": "cold_32k",
+    "policy": "prefix-aware",
+    "diagnostics": true,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.0980835,
+          "wall_p99_ms": 0.14873341999999998,
+          "cpu_p50_ms": 0.097875,
+          "cpu_p99_ms": 0.1422133399999999
+        },
+        "optimized": {
+          "wall_p50_ms": 0.0985,
+          "wall_p99_ms": 0.34726375,
+          "cpu_p50_ms": 0.0982505,
+          "cpu_p99_ms": 0.28448541999999977
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.0979795,
+          "wall_p99_ms": 0.1568449999999999,
+          "cpu_p50_ms": 0.09775,
+          "cpu_p99_ms": 0.14566768
+        },
+        "baseline": {
+          "wall_p50_ms": 0.0975625,
+          "wall_p99_ms": 0.1439335699999999,
+          "cpu_p50_ms": 0.097333,
+          "cpu_p99_ms": 0.14358300999999998
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.09875,
+          "wall_p99_ms": 0.21133466999999975,
+          "cpu_p50_ms": 0.09852050000000001,
+          "cpu_p99_ms": 0.20402815999999993
+        },
+        "optimized": {
+          "wall_p50_ms": 0.096042,
+          "wall_p99_ms": 0.14472342,
+          "cpu_p50_ms": 0.09585450000000001,
+          "cpu_p99_ms": 0.13997600999999996
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.0980835,
+    "baseline_wall_p99_ms": 0.14873341999999998,
+    "baseline_cpu_p50_ms": 0.097875,
+    "baseline_cpu_p99_ms": 0.14358300999999998,
+    "optimized_wall_p50_ms": 0.0979795,
+    "optimized_wall_p99_ms": 0.1568449999999999,
+    "optimized_cpu_p50_ms": 0.09775,
+    "optimized_cpu_p99_ms": 0.14566768
+  },
+  {
+    "workload": "cold_32k",
+    "policy": "cost-aware",
+    "diagnostics": false,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.094958,
+          "wall_p99_ms": 0.13838957999999998,
+          "cpu_p50_ms": 0.094708,
+          "cpu_p99_ms": 0.1285966699999999
+        },
+        "optimized": {
+          "wall_p50_ms": 0.095042,
+          "wall_p99_ms": 0.29152915999999995,
+          "cpu_p50_ms": 0.09477050000000001,
+          "cpu_p99_ms": 0.2524604099999999
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.094709,
+          "wall_p99_ms": 0.27950115999999997,
+          "cpu_p50_ms": 0.0945,
+          "cpu_p99_ms": 0.1954173299999998
+        },
+        "baseline": {
+          "wall_p50_ms": 0.0981665,
+          "wall_p99_ms": 0.15848758999999996,
+          "cpu_p50_ms": 0.09793750000000001,
+          "cpu_p99_ms": 0.15547349999999996
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.0957295,
+          "wall_p99_ms": 0.15004050999999993,
+          "cpu_p50_ms": 0.0955,
+          "cpu_p99_ms": 0.13896532999999997
+        },
+        "optimized": {
+          "wall_p50_ms": 0.095625,
+          "wall_p99_ms": 0.14575341999999983,
+          "cpu_p50_ms": 0.095375,
+          "cpu_p99_ms": 0.13992116000000002
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.0957295,
+    "baseline_wall_p99_ms": 0.15004050999999993,
+    "baseline_cpu_p50_ms": 0.0955,
+    "baseline_cpu_p99_ms": 0.13896532999999997,
+    "optimized_wall_p50_ms": 0.095042,
+    "optimized_wall_p99_ms": 0.27950115999999997,
+    "optimized_cpu_p50_ms": 0.09477050000000001,
+    "optimized_cpu_p99_ms": 0.1954173299999998
+  },
+  {
+    "workload": "cold_32k",
+    "policy": "cost-aware",
+    "diagnostics": true,
+    "requests_per_round": 500,
+    "paired_rounds": 3,
+    "exact_hash_route_ledger_lru_equivalence": true,
+    "rounds": [
+      {
+        "baseline": {
+          "wall_p50_ms": 0.102,
+          "wall_p99_ms": 0.17781815999999956,
+          "cpu_p50_ms": 0.101792,
+          "cpu_p99_ms": 0.16454183999999988
+        },
+        "optimized": {
+          "wall_p50_ms": 0.103188,
+          "wall_p99_ms": 0.2444263399999999,
+          "cpu_p50_ms": 0.10293749999999999,
+          "cpu_p99_ms": 0.21924558999999993
+        }
+      },
+      {
+        "optimized": {
+          "wall_p50_ms": 0.0999795,
+          "wall_p99_ms": 0.14885757999999996,
+          "cpu_p50_ms": 0.09975,
+          "cpu_p99_ms": 0.14542575
+        },
+        "baseline": {
+          "wall_p50_ms": 0.101125,
+          "wall_p99_ms": 0.20001481999999962,
+          "cpu_p50_ms": 0.1008955,
+          "cpu_p99_ms": 0.1938408299999998
+        }
+      },
+      {
+        "baseline": {
+          "wall_p50_ms": 0.106583,
+          "wall_p99_ms": 0.29262875,
+          "cpu_p50_ms": 0.106354,
+          "cpu_p99_ms": 0.2534375899999999
+        },
+        "optimized": {
+          "wall_p50_ms": 0.100292,
+          "wall_p99_ms": 0.13952800999999992,
+          "cpu_p50_ms": 0.100084,
+          "cpu_p99_ms": 0.1390435
+        }
+      }
+    ],
+    "baseline_wall_p50_ms": 0.102,
+    "baseline_wall_p99_ms": 0.20001481999999962,
+    "baseline_cpu_p50_ms": 0.101792,
+    "baseline_cpu_p99_ms": 0.1938408299999998,
+    "optimized_wall_p50_ms": 0.100292,
+    "optimized_wall_p99_ms": 0.14885757999999996,
+    "optimized_cpu_p50_ms": 0.100084,
+    "optimized_cpu_p99_ms": 0.14542575
+  }
+]

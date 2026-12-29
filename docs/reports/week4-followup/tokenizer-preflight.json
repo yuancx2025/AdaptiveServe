@@ -1,0 +1,28 @@
+{
+  "status": "PASS: tokenizer and pinned engine settings only; NOT routing-latency or GPU gate",
+  "slurm_job_id": 14334104,
+  "ondemand_project": 44,
+  "date": "2026-12-21",
+  "base_revision": "527f7dd786b548c14699196ab756d91796cf74c0",
+  "overlay_sha256": "1ebb647c9b887d344edb24b9dd2d2e5885d87087546897b2ae7fd41e08cd7bdc",
+  "model": "Qwen/Qwen3-8B",
+  "model_revision": "b968826d9c46dd6066d109eabc6255188de91218",
+  "tokenizer_json_sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+  "vllm": "0.34.0",
+  "transformers": "5.22.2",
+  "engine_flags": "--dtype bfloat16 --max-model-len 4096 --max-num-seqs 16 --gpu-memory-utilization 0.45 --enforce-eager --attention-backend TRITON_ATTN --disable-flashinfer-autotune",
+  "metadata": {
+    "candidate": "C1",
+    "rate": 6,
+    "seed": 5101,
+    "measured": 400,
+    "prelude": 334,
+    "bytes_per_token": 7.2585304302238605,
+    "input_tokens": 3264,
+    "activations": 240,
+    "epochs": 5,
+    "ignore_eos": true
+  },
+  "cohort_counts": {"prelude": 334, "measured": 400},
+  "measured_output_counts": {"64": 292, "384": 108}
+}
