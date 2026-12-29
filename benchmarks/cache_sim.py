@@ -35,7 +35,8 @@ import json
 import math
 import random
 from collections import deque
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
 from statistics import mean, median
 
@@ -43,7 +44,7 @@ import httpx
 
 from benchmarks.prefix_workload import sequence
 from gateway.cacheview import CacheView
-from gateway.cost import CostModel
+from gateway.cost import CostModel, Work
 from gateway.proxy import Outcome, RequestState, Selection, Worker
 from gateway.registry import Registry
 from gateway.router import POLICIES, USES_COST, Affinity, Router
@@ -146,6 +147,11 @@ def simulate(
     cost: CostModel | None = None,
     slo_ttft_ms: float = math.inf,
     slo_tpot_ms: float = math.inf,
+    arrival_offsets_ms: list[float] | None = None,
+    dispatch_probe: Callable[[Router, dict[str, Engine], int, float, bytes, int], Callable[[Selection], None]]
+    | None = None,
+    on_finished: Callable[[Request], None] | None = None,
+    progress_model: str = "frozen",
 ) -> dict[str, float]:
     """One run. `output` is every request's output length, or a list with one
     per prompt; it goes in the body as max_tokens, as the benchmark sends it.
@@ -153,6 +159,15 @@ def simulate(
     `seed`, and `concurrency` is ignored. `cost` is the gateway's cost model
     (it sizes everyone's work ledger; only cost-aware scores with it); its
     bytes per token is the simulated text's 4 unless given."""
+    if progress_model not in ("frozen", "early_prefill", "decode_decay", "both"):
+        raise ValueError("unknown simulation-only progress model")
+    if arrival_offsets_ms is not None and (
+        rate is None
+        or len(arrival_offsets_ms) != len(prompts)
+        or any(not math.isfinite(t) or t < 0 for t in arrival_offsets_ms)
+        or arrival_offsets_ms != sorted(arrival_offsets_ms)
+    ):
+        raise ValueError("explicit offsets require a rate and one finite, ordered nonnegative offset per prompt")
     outputs = [output] * len(prompts) if isinstance(output, int) else list(output)
     if len(outputs) != len(prompts) or min(outputs, default=1) < 1:
         raise ValueError("need one output length of at least 1 per prompt")
@@ -169,7 +184,7 @@ def simulate(
     # sent together can share a step; steps end (2), freeing their slots,
     # before open-loop clients send (3), so a pick sees those releases.
     events: list[tuple[float, int, int, str, Request | None]] = []
-    pending, n = iter(zip(prompts, outputs, strict=True)), 0
+    pending, n = iter(enumerate(zip(prompts, outputs, strict=True))), 0
 
     def push(at: float, kind: int, worker: str, request: Request | None = None) -> None:
         nonlocal n
@@ -179,10 +194,13 @@ def simulate(
     def send(now: float) -> None:
         if (job := next(pending, None)) is None:
             return
-        prompt, out = job
+        ordinal, (prompt, out) = job
+        observe = dispatch_probe(router, engines, ordinal, now, prompt, out) if dispatch_probe else None
         body = json.dumps({"prompt": prompt.decode(), "max_tokens": out}).encode()
         selection = router.pick({"path": "/v1/completions"}, body)
         assert selection is not None
+        if observe is not None:
+            observe(selection)
         request = Request(selection.worker, prompt, now, out, selection=selection, requested=out)
         push(now + CLIENT_MS, 0, selection.worker.id, request)
 
@@ -190,7 +208,7 @@ def simulate(
         for _ in range(concurrency):
             send(0.0)
     else:
-        for at in arrival_times(len(prompts), rate, seed):
+        for at in arrival_offsets_ms if arrival_offsets_ms is not None else arrival_times(len(prompts), rate, seed):
             push(at, 3, "")
     finished: list[Request] = []
     now = 0.0
@@ -209,8 +227,31 @@ def simulate(
         elif kind == 1:
             push(now + engine.step(), 2, wid)
         else:
-            for r in engine.finish_step(now):
+            done = engine.finish_step(now)
+            if progress_model != "frozen":
+                # Simulation only: the model knows actual token progress.
+                # Adjust the same reservation carried by Selection; release()
+                # frees its remainder exactly once. Never modify production state.
+                state = next(s for s in registry.states if s.worker.id == wid)
+                for r in engine.running:
+                    assert r.selection is not None and r.selection.work is not None
+                    old = r.selection.work
+                    prefill = (
+                        0
+                        if r.first_token is not None and progress_model in ("early_prefill", "both")
+                        else old.prefill_tokens
+                    )
+                    decode = r.output if progress_model in ("decode_decay", "both") else old.decode_tokens
+                    if (prefill, decode) != (old.prefill_tokens, old.decode_tokens):
+                        assert 0 <= prefill <= old.prefill_tokens and 0 <= decode <= old.decode_tokens
+                        state.reserved_prefill_tokens -= old.prefill_tokens - prefill
+                        state.reserved_decode_tokens -= old.decode_tokens - decode
+                        assert state.reserved_prefill_tokens >= 0 and state.reserved_decode_tokens >= 0
+                        r.selection = replace(r.selection, work=Work(prefill, decode))
+            for r in done:
                 finished.append(r)
+                if on_finished is not None:
+                    on_finished(r)
                 rs = RequestState("", "POST", "", 0, worker=r.worker, outcome=Outcome.OK, selection=r.selection)
                 router.release(rs)
                 router.record(rs)

@@ -68,6 +68,14 @@ def test_worker_base_path_is_preserved() -> None:
             "no effect with --index-speculation in-flight",
         ),
         (["--worker", "a=http://127.0.0.1:1", "--index-speculation", "ttl"], "invalid choice"),
+        (
+            ["--worker", "a=http://127.0.0.1:1", "--prefix-index-bytes", "4096", "--benchmark-route-diagnostics"],
+            "exactly two indexed workers",
+        ),
+        (
+            ["--worker", "a=http://127.0.0.1:1", "--worker", "b=http://127.0.0.1:2", "--benchmark-route-diagnostics"],
+            "exactly two indexed workers",
+        ),
     ],
 )
 def test_bad_prefix_settings_exit_before_listening(monkeypatch, capsys, args, problem) -> None:
@@ -135,6 +143,7 @@ def test_startup_log_shows_only_the_settings_the_policy_uses(monkeypatch, caplog
         (["--prefix-index-bytes", "768000", "--index-speculation", "lru"], {"speculation": "lru"}),
         (["--index-speculation", "in-flight"], {"speculation": "in-flight"}),
         (["--index-speculation", "none"], {"speculation": "none"}),
+        (["--index-speculation", "in-flight", "--benchmark-route-diagnostics"], {"speculation": "in-flight"}),
     ],
 )
 def test_startup_log_shows_how_the_index_works(monkeypatch, caplog, args, index) -> None:

@@ -44,7 +44,7 @@ class CacheView:
         what match() said, kept as a running total to check against vLLM."""
         self._prompt_bytes[worker_id] += prompt.size
         self._matched_bytes[worker_id] += matched_bytes
-        self._assumed.record(worker_id, prompt)
+        self._assumed.record(worker_id, prompt, matched_bytes)
 
     def release(self, worker_id: str, prompt: Prompt) -> None:
         """The request that record() was called for is done. Never raises."""

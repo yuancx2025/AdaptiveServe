@@ -1,0 +1,9 @@
+slurm_job_id,policy,diagnostics,requests,routing_p99_ms,strict_p99_lt_1ms,identical_live_routes_on_off
+14334141,least-request,false,100,0.8148963100000012,true,true
+14334141,least-request,true,100,0.8680296100000013,true,true
+14334141,affinity-only,false,100,0.789526260000001,true,true
+14334141,affinity-only,true,100,0.871239060000001,true,true
+14334141,prefix-aware,false,100,0.8049992700000154,true,true
+14334141,prefix-aware,true,100,0.8762190100000011,true,true
+14334141,cost-aware,false,100,0.8368060700000008,true,true
+14334141,cost-aware,true,100,0.9087348500000008,true,true

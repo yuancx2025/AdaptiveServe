@@ -62,11 +62,16 @@ def read_prompt(path: str, body: bytes, index: bool = True) -> Prompt:
         max_tokens = None
     elif max_tokens > MAX_OUTPUT_TOKENS:
         max_tokens = MAX_OUTPUT_TOKENS
-    blocks, key = [], b""
-    for end in range(BLOCK_BYTES, min(len(text), MAX_INDEXED_BYTES) + 1 if index else 0, BLOCK_BYTES):
-        key = hashlib.blake2b(key + text[end - BLOCK_BYTES : end], digest_size=16).digest()
-        blocks.append(key)
-    return Prompt(len(text), tuple(blocks), max_tokens)
+    size = len(text)
+    if not index:
+        return Prompt(size, max_tokens=max_tokens)
+    n = min(size, MAX_INDEXED_BYTES) // BLOCK_BYTES
+    blocks, key = [b""] * n, b""
+    digest = hashlib.blake2b
+    for i, start in enumerate(range(0, n * BLOCK_BYTES, BLOCK_BYTES)):
+        key = digest(key + text[start : start + BLOCK_BYTES], digest_size=16).digest()
+        blocks[i] = key
+    return Prompt(size, tuple(blocks), max_tokens)
 
 
 def _leading_bytes(prompt: Prompt, cached: Container[bytes]) -> int:
@@ -86,8 +91,9 @@ class NoIndex:
         """How many leading bytes of the prompt the worker probably has cached."""
         return 0
 
-    def record(self, worker_id: str, prompt: Prompt) -> None:
-        """The prompt is being sent to this worker."""
+    def record(self, worker_id: str, prompt: Prompt, matched_bytes: int) -> None:
+        """The prompt is being sent to this worker. matched_bytes is what
+        match() said: it may save time, but must not change the result."""
 
     def release(self, worker_id: str, prompt: Prompt) -> None:
         """A request recorded with this prompt is done. Must not raise."""
@@ -110,7 +116,7 @@ class InFlightIndex(NoIndex):
     def match(self, worker_id: str, epoch: int, prompt: Prompt) -> int:
         return _leading_bytes(prompt, self._workers[worker_id])
 
-    def record(self, worker_id: str, prompt: Prompt) -> None:
+    def record(self, worker_id: str, prompt: Prompt, matched_bytes: int) -> None:
         self._workers[worker_id].update(prompt.blocks)
 
     def release(self, worker_id: str, prompt: Prompt) -> None:
@@ -153,16 +159,28 @@ class PrefixIndex(NoIndex):
             cache.blocks.clear()
         return _leading_bytes(prompt, cache.blocks)
 
-    def record(self, worker_id: str, prompt: Prompt) -> None:
+    def record(self, worker_id: str, prompt: Prompt, matched_bytes: int) -> None:
         cache = self._workers[worker_id]
         # The beginning of a prompt becomes the most recent, so eviction eats
         # prompts from their end, as vLLM does. A prefix without its first
         # block could never match.
-        for key in reversed(prompt.blocks):
-            cache.blocks[key] = None
-            cache.blocks.move_to_end(key)
-        while len(cache.blocks) > self.capacity:
-            cache.blocks.popitem(last=False)
+        blocks = cache.blocks
+        move = blocks.move_to_end
+        known = min(len(prompt.blocks), max(0, matched_bytes // BLOCK_BYTES))
+        # Only the leading match is known to be present. Later keys can still
+        # exist, so check membership before inserting or refreshing them.
+        for key in reversed(prompt.blocks[known:]):
+            if key in blocks:
+                move(key)
+            else:
+                blocks[key] = None
+        for key in reversed(prompt.blocks[:known]):
+            try:
+                move(key)
+            except KeyError:
+                blocks[key] = None
+        while len(blocks) > self.capacity:
+            blocks.popitem(last=False)
 
     def size(self, worker_id: str) -> int:
         return len(self._workers[worker_id].blocks)
