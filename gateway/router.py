@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from functools import partial
@@ -30,7 +30,7 @@ from typing import Any
 
 from gateway.cost import NO_WORK, CostModel
 from gateway.kvindex import BLOCK_BYTES, PrefixIndex, Prompt, read_prompt
-from gateway.proxy import RequestState, RouteCandidateEvidence, RouteEvidence, Scope, Selection, Worker
+from gateway.proxy import Outcome, RequestState, RouteCandidateEvidence, RouteEvidence, Scope, Selection, Worker
 from gateway.registry import Health, Registry, WorkerState
 
 
@@ -38,6 +38,8 @@ class Reason(StrEnum):
     AFFINITY = "affinity"  # sent to where its prefix probably is
     LOAD = "load"  # its prefix is somewhere, but that worker is too busy
     NO_MATCH = "no_match"  # no worker has enough of its prefix
+    # Not the policy's reasons, so any policy can have them:
+    RETRY = "retry"  # the worker chosen first failed, and the policy had to choose without it
 
 
 @dataclass(frozen=True)
@@ -168,11 +170,11 @@ class Router:
         self._last = -1  # index in registry.states of the last worker picked
         self._reasons = {s.worker.id: Counter[str]() for s in registry.states}
 
-    def pick(self, scope: Scope, body: bytes) -> Selection | None:
+    def pick(self, scope: Scope, body: bytes, exclude: Collection[str] = frozenset()) -> Selection | None:
         states = self.registry.states
         n = len(states)
         rotated = (states[(self._last + 1 + i) % n] for i in range(n))
-        up = [s for s in rotated if s.health is Health.UP]
+        up = [s for s in rotated if s.health is Health.UP and s.worker.id not in exclude]
         if not up:
             return None
         # Without an index the prompt is still read, for its size and
@@ -183,6 +185,8 @@ class Router:
         else:
             candidates = [Candidate(s, self.index.match(s.worker.id, s.transitions, prompt)) for s in up]
         chosen, reason = self._policy(candidates, prompt)
+        if exclude:
+            reason = Reason.RETRY  # with one worker left, the policy's own reason would say nothing
         ws = chosen.state
         work = self.cost.estimate(prompt, chosen.matched_bytes)
         selection = Selection(ws.worker, ws.in_flight, route_reason=reason, work=work)
@@ -231,9 +235,9 @@ class Router:
             work = rs.selection.work if rs.selection is not None and rs.selection.work is not None else NO_WORK
             self.registry.release(rs.worker.id, work)
 
-    def record(self, rs: RequestState) -> None:
+    def record(self, rs: RequestState, outcome: Outcome | None = None) -> None:
         if rs.worker is not None:
-            self.registry.record_outcome(rs.worker.id, rs.outcome)
+            self.registry.record_outcome(rs.worker.id, outcome or rs.outcome)
 
     def refused(self, worker: Worker) -> None:
         self.registry.record_refused(worker.id)

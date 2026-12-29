@@ -180,6 +180,13 @@ def main() -> None:
     ap.add_argument(
         "--write-timeout", **duration, default=cfg.write_timeout, help="deadline for each write to the client"
     )
+    ap.add_argument(
+        "--retries",
+        type=int,
+        choices=(0, 1),
+        default=cfg.retries,
+        help="after a --worker fails before the client got a status line, try another one (0 = never)",
+    )
     args = ap.parse_args()
     if args.worker and args.upstream:
         ap.error("use either --upstream or --worker, not both")
@@ -216,7 +223,7 @@ def main() -> None:
             ap.error(str(e))
         monitor = HealthMonitor(registry, interval=args.health_interval, timeout=args.health_timeout)
         picker = router
-        routing = {"policy": router.name, "workers": {w.id: str(w.url) for w in args.worker}}
+        routing = {"policy": router.name, "workers": {w.id: str(w.url) for w in args.worker}, "retries": args.retries}
         if index is not None:
             routing["prefix_index_bytes"] = args.prefix_index_bytes
         routing.update(router.config())
@@ -232,6 +239,7 @@ def main() -> None:
     cfg.request_timeout = args.request_timeout
     cfg.idle_timeout = args.idle_timeout
     cfg.write_timeout = args.write_timeout
+    cfg.retries = args.retries
     metrics = Metrics(picker)
     proxy = Proxy(cfg, picker, metrics.hooks(), logging.getLogger("gateway.proxy"), policy=routing["policy"])
     host, port = args.listen

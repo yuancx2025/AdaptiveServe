@@ -156,6 +156,29 @@ def test_policy_that_raises_reserves_nothing() -> None:
     assert ledger(r) == {"a": (0, 0, 0)}
 
 
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_retry_goes_to_another_worker_whatever_the_policy_prefers(policy: str) -> None:
+    """a has the prefix and is idle, so every policy that looks would choose it."""
+    r = fleet(policy, "a", "b", "c", up=("a", "b"))
+    r.index.record("a", read_prompt("/v1/completions", body("pppp")), 0)
+    first = r.pick(SCOPE, body("pppp"), exclude=("a",))
+    assert first is not None and (first.worker.id, first.route_reason) == ("b", "retry")
+    assert [s.in_flight for s in r.registry.states] == [0, 1, 0]
+    assert r.snapshot()["workers"][1]["prefix"]["reasons"] == {"retry": 1}
+    assert r.pick(SCOPE, body("pppp"), exclude=("a", "b")) is None, "c is down, and nothing may be reserved"
+    assert [s.in_flight for s in r.registry.states] == [0, 1, 0]
+
+
+def test_an_attempt_can_end_differently_from_its_request() -> None:
+    r = fleet("round-robin", "a", "b")
+    selection = pick(r, "p")
+    rs = RequestState("r", "POST", "/v1/completions", 0, worker=selection.worker, selection=selection)
+    r.release(rs)
+    r.record(rs, Outcome.UPSTREAM_ERROR)
+    assert rs.outcome is None, "the request goes on"
+    assert r.registry.states[0].outcomes == {"upstream_error": 1}
+
+
 def test_finished_request_frees_its_slot_and_counts_its_outcome() -> None:
     r = fleet("round-robin", "a")
     finish(r, pick(r, ""))

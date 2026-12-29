@@ -23,7 +23,7 @@ from gateway.registry import Registry
 from gateway.router import Router
 from mockworker import Config as MockConfig
 from mockworker import Server as MockServer
-from tests.conftest import wait_for
+from tests.conftest import running, wait_for
 from tests.e2e.test_e2e import stream
 from tests.e2e.test_multiworker import complete, drained, mock, workers
 from tests.unit.test_metrics import Scrape
@@ -184,6 +184,29 @@ def test_metrics_request_log_and_debug_workers_agree(serve, caplog) -> None:
     for gauge in ("in_flight", "reserved_tokens", "overdue_requests"):
         assert got.by(f"adaptiveserve_worker_{gauge}", "worker") == {}
     assert got.total("adaptiveserve_ledger_corrections_total") == 0
+
+
+def test_a_retried_request_is_one_request_and_two_attempts(serve) -> None:
+    """The client saw one good answer. Counting only attempts would show an error that nobody got."""
+    with running(mock(), lifespan="off") as dying:
+        gw = gateway(serve, "cost-aware", {"dying": dying, "other": serve(mock(), lifespan="off")})
+        assert [complete(gw) for _ in range(2)] == [(200, "dying"), (200, "other")]
+    assert complete(gw) == (200, "other")  # it was dying's turn
+    drained(gw)
+    got = scrape(gw)
+    assert got.by("adaptiveserve_requests_total", "endpoint", "outcome") == {("completions", "ok"): 3}
+    assert got.by("adaptiveserve_attempts_total", "worker", "outcome") == {
+        ("dying", "ok"): 1,
+        ("dying", "upstream_error"): 1,
+        ("other", "ok"): 2,
+    }
+    reasons = got.by("adaptiveserve_route_reasons_total", "worker", "reason")
+    assert reasons == {("dying", "no_match"): 2, ("other", "no_match"): 1, ("other", "retry"): 1}
+    first_bytes = got.by("adaptiveserve_ttfb_seconds_count", "worker", "reason")
+    assert first_bytes == {("dying", "no_match"): 1, ("other", "no_match"): 1, ("other", "retry"): 1}
+    # The index could not read any of the three prompts, one of which it saw twice.
+    assert got.total("adaptiveserve_unreadable_prompts_total") == 3
+    assert got.by("adaptiveserve_worker_up", "worker") == {("other",): 1}
 
 
 def test_static_gateway_has_metrics_too(serve) -> None:

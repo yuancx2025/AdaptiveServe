@@ -99,6 +99,12 @@ threshold. It counts as a health change, with reason `refused`: the prefix index
 forgets that worker's cache, and a benchmark run with one is invalid. The next
 good probe brings the worker back.
 
+The request that was refused is tried once more, on another worker
+([0003](0003-streaming-timeouts.md)). Each attempt has a reservation of its own:
+`pick(exclude=...)` takes the second one before the first is released, with no
+`await` in between, so a request that is cancelled holds exactly one of them. The
+first worker's outcome is recorded when its attempt ends.
+
 Only `ConnectionRefusedError` counts. httpx raises the same `ConnectError` when
 the gateway itself has no file descriptors left, and taking that for a dead
 worker would take every worker out. Resets, timeouts and `5xx` still change

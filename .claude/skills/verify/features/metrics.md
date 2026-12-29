@@ -46,7 +46,7 @@ Preconditions:
 - The default idle timeout of 1s cuts a silent worker off exactly when its request would become overdue, so the overdue drive shows nothing on the default stack.
 - A request counts when it ends. curl can return just before that, so wait a moment before reading.
 - Without `"stream": true` the first byte arrives with the whole answer. Such a request reads as late, and as overdue, when the answer takes over 1 s.
-- The policies that need a prefix index give a reason for every choice. The others give none, so their first-byte series say `reason="none"` and they have no `adaptiveserve_route_reasons_total`.
+- The policies that need a prefix index give a reason for every choice. The others give none, so their first-byte series say `reason="none"`. A retry has the reason `retry` under every policy. `adaptiveserve_route_reasons_total` needs a prefix index.
 - `adaptiveserve_worker_transitions_total` starts at `1`: the first probe marks the worker up.
 - `adaptiveserve_ledger_corrections_total` must be `0` after every drive. Anything else is a bug in the gateway.
 - `verify.sh metrics` reads the mockworkers, not the gateway.

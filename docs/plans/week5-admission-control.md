@@ -174,14 +174,16 @@ lost. That was 7% of the time requests spent in Week 4's cost-aware runs after t
 warm-up. Holding it back would save those, but it would also send a request that crashes
 one engine to the second.
 
-- [ ] **Unit (`test_request_lifecycle`):** refused then `ok`, `503` then `ok`, both
+- [x] **Unit (`test_retry_lifecycle`):** refused then `ok`, `503` then `ok`, both
       refused, and a client that leaves during the second attempt. Each time both workers
       end with 0 in flight, 0 reserved work and one outcome per attempt, and `stream_end`
       runs once.
-- [ ] **Unit:** a worker that sends headers and then dies is not retried. Two attempts
+- [x] **Unit:** a worker that sends headers and then dies is not retried. Two attempts
       together end at one request cap.
-- [ ] **E2E:** the kill test again, now with no `502` from refused connections.
-- [ ] **Live (`verify`):** update `upstream-failures.md` and `health.md`.
+- [x] **E2E:** the kill test again, now with no `502` from refused connections. (With
+      real processes and `SIGKILL`: 0 under round robin, least-request and cost-aware,
+      from 15, 27 and 26.)
+- [x] **Live (`verify`):** update `upstream-failures.md` and `health.md`.
 
 **Read closely:** the attempt loop. `slot_held` and `_finish` assume one reservation per
 request today.

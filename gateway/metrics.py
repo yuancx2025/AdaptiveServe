@@ -75,13 +75,18 @@ class Metrics:
         else:
             self._router, self._policy = None, "static"
             self._worker_ids = [picker.worker.id]
-        # The policies that read the prefix index always give a reason, the others never do.
-        self._reasons = [str(r) for r in Reason] if self._policy in NEEDS_INDEX else []
+        # The policies that read the prefix index always give a reason, the
+        # others never do. A retry is a reason under every policy.
+        if self._router is None:
+            self._reasons, first_byte_reasons = [], [NO_REASON]
+        elif self._policy in NEEDS_INDEX:
+            self._reasons = first_byte_reasons = [str(r) for r in Reason]
+        else:
+            self._reasons = [str(Reason.RETRY)]
+            first_byte_reasons = [NO_REASON, *self._reasons]
         self._requests = Counter({(e, str(o)): 0 for e in (*_ENDPOINTS.values(), OTHER) for o in Outcome})
         self._streams_cut = Counter({str(o): 0 for o in Outcome})
-        self._ttfb = defaultdict(
-            Histogram, {(w, r): Histogram() for w in self._worker_ids for r in self._reasons or [NO_REASON]}
-        )
+        self._ttfb = defaultdict(Histogram, {(w, r): Histogram() for w in self._worker_ids for r in first_byte_reasons})
         self._unreadable_prompts = 0
         # Requests that have a worker and have not ended. By identity: a client
         # may send the same request ID twice.
@@ -93,6 +98,8 @@ class Metrics:
 
     def _picked(self, rs: RequestState) -> None:
         self._open[id(rs)] = rs
+        if rs.first_worker is not None:
+            return  # a retry: its prompt was counted at the first attempt
         if rs.selection is not None and rs.selection.prompt_bytes == 0 and rs.path in _ENDPOINTS:
             self._unreadable_prompts += 1
 

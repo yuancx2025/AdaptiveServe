@@ -32,7 +32,7 @@ Each feature file has an H1 and one paragraph on the user-visible behavior, then
 - [Streaming completions](./streaming.md): text and chat streams arrive token by token and end with `[DONE]`; non-streaming requests return one JSON body.
 - [Client cancellation](./client-cancel.md): a client that disconnects stops the worker's generation.
 - [Timeouts](./timeouts.md): a silent worker is cut off by the idle timer, a slow-but-alive one is not, and the request cap bounds total time.
-- [Upstream failures and bad requests](./upstream-failures.md): a worker crash truncates the stream, a down worker is 502, an oversized body is 413.
+- [Upstream failures and bad requests](./upstream-failures.md): a worker crash truncates the stream, a request whose worker is down is answered by another one or is 502, an oversized body is 413.
 - [Request IDs](./request-ids.md): `X-Request-ID` is kept or replaced, echoed, forwarded and logged, along with `X-Worker-ID`.
 - [Routing across workers](./routing.md): `X-Worker-ID` names the routed worker, least-request balances load, and `/debug/workers` shows in-flight requests and their reserved work returning to 0.
 - [Prefix routing](./prefix-routing.md): prefix-aware can send a hot prefix to a less busy worker, while prefix-hash pins eligible prefixes to one healthy worker.

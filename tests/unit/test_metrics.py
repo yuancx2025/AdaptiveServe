@@ -102,9 +102,11 @@ def test_every_series_is_there_before_the_first_request(policy: str, index: bool
     assert after.samples.keys() == before.samples.keys()
     assert after.total("adaptiveserve_requests_total") == 6 * len(Outcome)
 
+    # Any routed gateway can retry. Only the policies that read the index give reasons of their own.
+    retry = set() if policy == "static" else {"retry"}
     reasons = {"affinity", "load", "no_match"} if policy in NEEDS_INDEX else set()
-    assert before.values("adaptiveserve_ttfb_seconds_count", "reason") == (reasons or {"none"})
-    assert before.values("adaptiveserve_route_reasons_total", "reason") == reasons
+    assert before.values("adaptiveserve_ttfb_seconds_count", "reason") == (reasons or {"none"}) | retry
+    assert before.values("adaptiveserve_route_reasons_total", "reason") == (reasons | retry if index else set())
     assert before.values("adaptiveserve_info", "policy") == {policy}
 
 

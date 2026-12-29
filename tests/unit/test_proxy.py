@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import socket
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
+from itertools import count
 from typing import Any
 
 import httpx
@@ -330,20 +334,22 @@ async def _run(
     block_end: bool,
     break_send: bool,
     cancel_after_first_chunk: bool,
+    disconnect_in: float | None = None,
 ) -> Lifecycle:
     """One request through the proxy. body=None: the client never finishes
     sending it. disconnect_after: the client hangs up after this many body
-    chunks (0: right after the status line). block_send: the client stops
+    chunks (0: right after the status line), and disconnect_in: after this many
+    seconds, whatever it has got. block_send: the client stops
     reading at the first body chunk. block_end: it stops at the final message.
     break_send: the server has a bug, and send() raises at the first body chunk."""
     out = Lifecycle()
     main = asyncio.current_task()
     responses: list[httpx.Response] = []
-    count = metrics.hooks()
+    counting = metrics.hooks()
 
     def picked(rs: RequestState) -> None:
         out.picked += 1
-        count.worker_picked(rs)
+        counting.worker_picked(rs)
 
     def ended(rs: RequestState) -> None:
         out.ended.append(rs)
@@ -351,7 +357,7 @@ async def _run(
         others = [t for t in asyncio.all_tasks() if t is not this and t is not main and not t.done()]
         out.pending_tasks = [t.get_coro().__qualname__ for t in others]
         out.open_upstream_responses = sum(not r.is_closed for r in responses)
-        count.stream_end(rs)
+        counting.stream_end(rs)
 
     proxy = Proxy(cfg, router, Hooks(worker_picked=picked, stream_end=ended))
     # The one reach inside: record upstream responses, to check they are
@@ -411,6 +417,8 @@ async def _run(
         "headers": [(b"content-type", b"application/json"), *headers],
     }
     task = asyncio.create_task(proxy(scope, receive, send))
+    if disconnect_in is not None:
+        asyncio.get_running_loop().call_later(disconnect_in, gone.set)
     try:
         async with asyncio.timeout(5):  # a hang fails the test instead of stalling it
             if cancel_after_first_chunk:
@@ -580,6 +588,266 @@ def test_request_lifecycle(serve, case: Case) -> None:
     assert exported.total("adaptiveserve_ttfb_seconds_count") == int(ok)
     assert exported.total("adaptiveserve_worker_in_flight") == 0
     assert not metrics._open, "a finished request is still in the open list, which would grow forever"
+
+
+# --- Retries
+#
+# Two workers, a and b, under round robin, so a always gets the first attempt.
+
+
+class Worker503:
+    """Full, as vLLM says it with --max-num-queued-reqs. Answers after `delay` seconds."""
+
+    def __init__(self, delay: float = 0.0) -> None:
+        self.delay = delay
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            return
+        await read_all(receive)
+        await asyncio.sleep(self.delay)
+        await send({"type": "http.response.start", "status": 503, "headers": [(b"retry-after", b"7")]})
+        await send({"type": "http.response.body", "body": b"queue full"})
+
+
+async def dies_after_headers(scope, receive, send) -> None:
+    """A stream that breaks before its first token: the client has the status line already."""
+    if scope["type"] != "http":
+        return
+    await read_all(receive)
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await asyncio.sleep(0.05)
+
+
+@contextmanager
+def dies_before_headers() -> Iterator[str]:
+    """A worker that accepts the connection and closes it without a word."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+
+        def run() -> None:
+            while True:
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    return  # closed
+                with conn:
+                    conn.recv(65536)
+
+        threading.Thread(target=run, daemon=True).start()
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}"
+        listener.shutdown(socket.SHUT_RDWR)
+
+
+@dataclass(frozen=True)
+class RetryCase:
+    id: str
+    a: Any  # the first worker: "refuses", "resets", an ASGI app, or an HTTP status
+    b: Any  # the second one, or "down": its health checks failed
+    outcome: Outcome
+    status: int | None  # None: the client left before it got one
+    on_a: str  # the outcome counted on each worker, "" for none
+    on_b: str
+    cfg: dict[str, Any] = field(default_factory=dict)
+    stream: bool = True
+    max_tokens: int = 3
+    mock_headers: dict[str, str] = field(default_factory=dict)
+    disconnect_after: int | None = None
+    disconnect_in: float | None = None
+    second_pick_raises: bool = False
+    a_health: str = "up"  # afterwards
+
+
+OK_MOCK = MockConfig(ttft=0.02, itl=0.01)
+
+RETRY_CASES = [
+    # Retried: the client had seen nothing.
+    RetryCase("refused", "refuses", 200, Outcome.OK, 200, "upstream_error", "ok", a_health="down"),
+    RetryCase("reset", "resets", 200, Outcome.OK, 200, "upstream_error", "ok"),
+    RetryCase("worker_full", Worker503(), 200, Outcome.OK, 200, "upstream_5xx", "ok"),
+    # Retried, and the second attempt has its own end.
+    RetryCase(
+        "both_refuse", "refuses", "refuses", Outcome.UPSTREAM_ERROR, 502, "upstream_error", "upstream_error",
+        a_health="down",
+    ),
+    RetryCase("both_full", Worker503(), Worker503(), Outcome.UPSTREAM_5XX, 503, "upstream_5xx", "upstream_5xx"),
+    RetryCase("second_rejects", "resets", 400, Outcome.UPSTREAM_4XX, 400, "upstream_error", "upstream_4xx"),
+    RetryCase(
+        "second_dies_mid_stream", "resets", OK_MOCK, Outcome.UPSTREAM_ERROR, 200, "upstream_error", "upstream_error",
+        max_tokens=50, mock_headers={"X-Mock-Fail-After": "2"},
+    ),
+    RetryCase(
+        "client_leaves_during_the_second", "resets", OK_MOCK, Outcome.CLIENT_CANCELLED, 200, "upstream_error",
+        "client_cancelled", mock_headers=SLOW_PREFILL, disconnect_after=0,
+    ),
+    RetryCase(
+        "client_leaves_before_the_second_answers", Worker503(), OK_MOCK, Outcome.CLIENT_CANCELLED, None,
+        "upstream_5xx", "client_cancelled", stream=False, mock_headers=SLOW_PREFILL, disconnect_in=0.3,
+    ),
+    RetryCase(
+        "one_cap_for_both", Worker503(delay=0.25), OK_MOCK, Outcome.REQUEST_TIMEOUT, 504, "upstream_5xx",
+        "request_timeout", cfg={"request_timeout": 0.4}, stream=False, mock_headers=SLOW_PREFILL,
+    ),
+    RetryCase(
+        "policy_breaks_on_the_second_pick", "resets", 200, Outcome.INTERNAL_ERROR, 503, "upstream_error", "",
+        second_pick_raises=True,
+    ),
+    RetryCase(
+        "policy_breaks_after_a_503", Worker503(), 200, Outcome.INTERNAL_ERROR, 503, "upstream_5xx", "",
+        second_pick_raises=True,
+    ),
+    # Not retried: there is nowhere to go, or it is turned off.
+    RetryCase("refused_and_alone", "refuses", "down", Outcome.UPSTREAM_ERROR, 502, "upstream_error", "",
+              a_health="down"),
+    RetryCase("full_and_alone", Worker503(), "down", Outcome.UPSTREAM_5XX, 503, "upstream_5xx", ""),
+    RetryCase("turned_off", "resets", 200, Outcome.UPSTREAM_ERROR, 502, "upstream_error", "", cfg={"retries": 0}),
+    # Not retried: the worker answered, the client has waited, or it has the status line.
+    RetryCase("worker_error", 500, 200, Outcome.UPSTREAM_5XX, 500, "upstream_5xx", ""),
+    RetryCase("bad_request", 400, 200, Outcome.UPSTREAM_4XX, 400, "upstream_4xx", ""),
+    RetryCase(
+        "idle_before_headers", OK_MOCK, 200, Outcome.UPSTREAM_IDLE, 504, "upstream_idle_timeout", "",
+        cfg={"idle_timeout": 0.2}, stream=False, mock_headers=SLOW_PREFILL,
+    ),
+    RetryCase("dies_after_the_status_line", dies_after_headers, 200, Outcome.UPSTREAM_ERROR, 200, "upstream_error",
+              ""),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("case", RETRY_CASES, ids=lambda c: c.id)
+def test_retry_lifecycle(serve, caplog, case: RetryCase) -> None:
+    """A request that tries two workers holds one slot at a time, gives both
+    back, and counts once on each worker and once as a request."""
+    caplog.set_level(logging.INFO, logger="gateway.proxy")
+    with ExitStack() as stack:
+
+        def upstream(spec: Any) -> str:
+            if spec == "resets":
+                return stack.enter_context(dies_before_headers())
+            if spec in ("refuses", "down"):
+                return f"http://127.0.0.{1 + next(unused)}:1"  # nothing listens on port 1
+            if isinstance(spec, int):
+                return serve(answers(spec), lifespan="off")
+            return serve(MockServer(spec) if isinstance(spec, MockConfig) else spec, lifespan="off")
+
+        unused = count()
+        registry = Registry([Worker("a", httpx.URL(upstream(case.a))), Worker("b", httpx.URL(upstream(case.b)))])
+        registry.record_probe("a", True, "test")
+        registry.record_probe("b", case.b != "down", "test")
+        router = Router(registry, "round-robin")
+        held: list[tuple[int, int]] = []  # slots on a and b right after each pick
+        pick = router.pick
+
+        def watched_pick(scope, body, exclude=frozenset()):
+            if exclude and case.second_pick_raises:
+                raise RuntimeError("bug in policy")
+            return pick(scope, body, exclude)
+
+        router.pick = watched_pick  # type: ignore[method-assign]
+        release = router.release
+
+        def watched_release(rs: RequestState) -> None:
+            held.append(tuple(s.in_flight for s in registry.states))
+            release(rs)
+
+        router.release = watched_release  # type: ignore[method-assign]
+        metrics = Metrics(router)
+        request = {"prompt": "word " * 200, "stream": case.stream, "max_tokens": case.max_tokens}
+        start = time.monotonic()
+        got = asyncio.run(
+            _run(
+                Config(**case.cfg),
+                router,
+                metrics,
+                body=json.dumps(request).encode(),
+                headers=[(k.lower().encode(), v.encode()) for k, v in case.mock_headers.items()],
+                disconnect_after=case.disconnect_after,
+                block_send=False,
+                block_end=False,
+                break_send=False,
+                cancel_after_first_chunk=False,
+                disconnect_in=case.disconnect_in,
+            )
+        )
+        took = time.monotonic() - start
+
+    [rs] = got.ended
+    assert (rs.outcome, got.status) == (case.outcome, case.status)
+    a, b = registry.states
+    assert (a.outcomes, b.outcomes) == ({case.on_a: 1}, {case.on_b: 1} if case.on_b else {})
+    assert a.health == case.a_health, "only a refusal says that the worker is gone"
+    assert [(s.in_flight, s.reserved_prefill_tokens, s.reserved_decode_tokens) for s in (a, b)] == [(0, 0, 0)] * 2
+    assert got.in_flight_at_end in (None, 0) and got.reserved_work_at_end in (None, 0)
+    assert got.pending_tasks == [] and got.open_upstream_responses == 0
+
+    attempts = 2 if case.on_b else 1
+    assert rs.attempts == got.picked == len(held) == attempts
+    # The second slot is taken before the first is given back, never twice on one worker.
+    assert held == [(1, 1), (0, 1)][:attempts] if attempts == 2 else held == [(1, 0)]
+    if "request_timeout" in case.cfg:
+        assert took < 0.6, "the second attempt got a cap of its own"
+
+    [log] = [r.fields for r in caplog.records if r.getMessage() == "request finished"]
+    retried = attempts == 2 or case.second_pick_raises
+    assert log["attempts"] == attempts and log.get("first_worker") == ("a" if retried else None)
+    assert log.get("worker") == (None if case.second_pick_raises else "b" if attempts == 2 else "a")
+    exported = scrape(metrics)
+    assert exported.by("adaptiveserve_requests_total", "outcome") == {(str(case.outcome),): 1}
+    assert exported.by("adaptiveserve_attempts_total", "worker", "outcome") == {
+        key: 1 for key in (("a", case.on_a), ("b", case.on_b)) if key[1]
+    }
+    assert exported.total("adaptiveserve_ledger_corrections_total") == 0
+    assert not metrics._open
+
+
+def test_a_failure_without_an_alternative_is_relayed_unchanged(serve) -> None:
+    """vLLM's own 503, with its body and headers, not one of the gateway's."""
+    registry = Registry([Worker("a", httpx.URL(serve(Worker503(), lifespan="off")))])
+    registry.record_probe("a", True, "test")
+    gw = serve(build_app(Proxy(Config(), Router(registry, "least-request"))))
+    r = httpx.post(gw + "/v1/completions", content=b"{}", trust_env=False)
+    assert (r.status_code, r.content, r.headers["retry-after"]) == (503, b"queue full", "7")
+    assert r.headers["x-worker-id"] == "a"
+
+
+def test_the_second_worker_is_not_blamed_for_the_first_ones_refusal() -> None:
+    """a refuses, and then the gateway has no file descriptor left for b. An
+    error raised while another one is being handled carries that one as its
+    context, all the way down, and would then look like a refusal by b."""
+    registry = Registry([Worker("a", httpx.URL("http://a")), Worker("b", httpx.URL("http://b"))])
+    for i in "ab":
+        registry.record_probe(i, True, "test")
+    errors = iter((REFUSED, NO_FILES))
+
+    async def run() -> int | None:
+        proxy = Proxy(Config(), Router(registry, "round-robin"))
+
+        async def failing_send(request: httpx.Request, **kw: Any) -> httpx.Response:
+            try:
+                raise next(errors)  # here, as the operating system's errors are
+            except OSError as e:
+                raise httpx.ConnectError("All connection attempts failed") from e
+
+        proxy.client.send = failing_send  # type: ignore[method-assign]
+        status: int | None = None
+
+        async def receive() -> dict[str, Any]:
+            if status is None and not sent:
+                sent.append(True)
+                return {"type": "http.request", "body": b"{}", "more_body": False}
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+        async def send(msg: dict[str, Any]) -> None:
+            nonlocal status
+            status = msg.get("status", status)
+
+        sent: list[bool] = []
+        scope = {"type": "http", "method": "POST", "path": "/v1/completions", "query_string": b"", "headers": []}
+        await proxy(scope, receive, send)
+        await proxy.aclose()
+        return status
+
+    assert asyncio.run(run()) == 502
+    assert {s.worker.id: str(s.health) for s in registry.states} == {"a": "down", "b": "up"}
 
 
 def test_relay_yields_while_catching_up(serve) -> None:

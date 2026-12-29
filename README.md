@@ -86,7 +86,7 @@ predictions committed first).** No improvement is required.
 [Plan](docs/plans/week5-admission-control.md).
 
 - [x] A refused connection takes a worker out at once ([0005](docs/decisions/0005-routing-state.md))
-- [ ] One retry on the other worker, never after the status line
+- [x] One retry on the other worker, never after the status line ([0003](docs/decisions/0003-streaming-timeouts.md))
 - [ ] `--max-in-flight`: a request that does not fit gets a `429` and reserves nothing
 - [ ] Simulator with the limit; predictions committed
 - [ ] Week 5 Slurm job; rejections in `summarize.py`
@@ -123,8 +123,8 @@ faults can be named from the dashboard alone.** No GPU needed.
           ▼
  ┌─────────────────────────────┐   THIS REPO
  │ gateway (Python, asyncio)   │   routing policy, worker registry, admission,
- │  proxy → picker → registry  │   timeouts, cancellation, retries before first
- └─────────────────────────────┘   byte, metrics, request IDs
+ │  proxy → picker → registry  │   timeouts, cancellation, one retry before the
+ └─────────────────────────────┘   status line, metrics, request IDs
           │  plain HTTP to /v1/completions, /v1/chat/completions
           ▼
  ┌─────────────────────────────┐   STOCK vLLM (unmodified)
@@ -189,7 +189,9 @@ to the workload's measured value.
 
 `--upstream` (one worker, no health checks) and `--worker` (repeatable, with
 `--policy round-robin|least-request|prefix-aware|prefix-hash|cost-aware`, `--affinity-*`, `--cost-*` and
-`--health-*` flags) can't be mixed.
+`--health-*` flags) can't be mixed. With several workers, a request whose worker fails
+before the client got a status line is tried once on another one (`--retries 0` turns
+that off).
 `/readyz` and `/debug/workers` exist only with `--worker`.
 
 ## Running on the cluster

@@ -31,7 +31,7 @@ over it. For a finished run, read panel 1 instead.
 | --- | --- | --- |
 | `ok` | A complete answer | Only if its first token took over 1 s |
 | `no_worker` | 503: no replica is up | yes |
-| `upstream_error` | 502, or a cut stream: a replica refused, reset or broke off | yes |
+| `upstream_error` | 502, or a cut stream: a replica refused, reset or broke off, and it was too late for the other one, or that one failed too | yes |
 | `upstream_5xx` | The replica's own error | yes |
 | `upstream_idle_timeout`, `request_timeout` | 504, or a cut stream | yes |
 | `client_write_error` | A cut stream: the client stopped reading | yes |

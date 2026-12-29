@@ -82,9 +82,12 @@ the README roadmap. Don't build later-week features unless asked.
 - **Client cancellation must cancel the upstream request** (tested in
   tests/e2e). uvicorn's `send()` silently does nothing after a disconnect:
   keep the `receive()` watcher. Never swallow `asyncio.CancelledError`.
-- **No retries once bytes are sent.** After the status line is sent, failures
-  can only truncate the stream (return without the final body message). Never
-  retry or restart a stream that has already sent bytes.
+- **No retries after the status line.** Before it, a failed attempt gets one
+  retry on another worker (`Proxy._open`, ADR 0003). After it, failures can only
+  truncate the stream (return without the final body message). The status line
+  goes out before the first token, so "before the first byte" is too late. Between
+  picking the second worker and giving up the first there must be no `await`, or a
+  cancelled request leaks a slot.
 - **Never block the event loop.** Hooks, pickers and anything on the request
   path must be fast and non-blocking: no sync I/O, no `time.sleep`, no heavy
   CPU work. One blocking call stalls every stream; tests fail on any callback
@@ -100,7 +103,9 @@ the README roadmap. Don't build later-week features unless asked.
   and no `await` anywhere in it (that is what makes it atomic). The proxy
   frees the slot through `Proxy._release()`, once per reservation, before the
   client can see the end of the response; `_finish` catches requests that were
-  cut short. Outcomes are counted separately (`Picker.record`), in `_finish`.
+  cut short. Outcomes are counted separately (`Picker.record`), in `_finish`, or
+  when the first of two attempts ends. A refused connection takes a worker out at
+  once (`Registry.record_refused`), but only a real `ConnectionRefusedError`.
   `Registry.release` never raises: an unknown worker or an underflow is logged
   and clamped. Health changes
   never reset in-flight counts. Registry state is only touched on the event
