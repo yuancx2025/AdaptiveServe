@@ -26,7 +26,7 @@ import logging
 import secrets
 import time
 from collections.abc import Awaitable, Callable, MutableMapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import StrEnum
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, Protocol
@@ -50,6 +50,24 @@ class Worker:
 
 
 @dataclass(frozen=True)
+class RouteCandidateEvidence:
+    worker: str
+    matched_bytes: int
+    in_flight: int
+    prefill_tokens: int
+    decode_tokens: int
+    queue: float
+
+
+@dataclass(frozen=True)
+class RouteEvidence:
+    candidates: tuple[RouteCandidateEvidence, ...]
+    affinity_only: str
+    gap8: str
+    least_request: str
+
+
+@dataclass(frozen=True)
 class Selection:
     """The worker a Picker chose and what it knew when choosing. All but the
     worker go to the request log."""
@@ -65,6 +83,7 @@ class Selection:
     # worker, released from here so exactly that much is freed.
     work: Work | None = None
     score: Score | None = None  # set by cost-aware routing: the winner's score
+    route_evidence: RouteEvidence | None = None  # opt-in, two-replica benchmark
 
 
 class Picker(Protocol):
@@ -490,6 +509,8 @@ class Proxy:
             if (work := rs.selection.work) is not None:
                 fields["est_prefill_tokens"] = work.prefill_tokens
                 fields["est_decode_tokens"] = work.decode_tokens
+            if rs.selection.route_evidence is not None:
+                fields["route_evidence"] = asdict(rs.selection.route_evidence)
             if (score := rs.selection.score) is not None:
                 fields["cost_queue"] = round(score.queue, 3)
                 fields["cost_prefill"] = round(score.prefill, 3)
