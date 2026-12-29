@@ -77,6 +77,23 @@ pass. [Plan](docs/plans/week4-cost-routing.md).
 
 **Post-hoc follow-up (separate from the completed Week 4 gate):** [evidence audit, cold-start sensitivity, P4 slot-pressure diagnosis, simulated P5 mechanism screen and CPU routing verification](docs/reports/week4-followup/README.md). After two failed CPU preflights, the semantics-preserving shared index optimization passed all eight original live routing arms (worst p99 0.909 ms), 364 regression tests, ten live feature drives and exact tokenizer trace revalidation. The bounded two-GPU P5 feasibility pilot completed 2,936/2,936 requests (1,600 measured), with all four policies achieving 5.940 SLO goodput req/s and routing p99 below 1 ms on the GPU node. **Feasibility NO-GO:** cost-aware reached 4/400 strict diversions, but the gap-8 reference had 6/67 pressure ticks (8.96%, below the frozen 10% requirement). No confirmation or cost-model change is justified; the original Week 4 PASS is unchanged.
 
+## Week 5 milestone (Dec 28, 2026 – Jan 3, 2027)
+
+Gate: **a dead replica costs only the streams it had already started; no replica
+ever holds more requests than its limit; and `cost-aware` is compared with and
+without that limit on two GPUs (P2 and P4, identical prompts and arrival times,
+predictions committed first).** No improvement is required.
+[Plan](docs/plans/week5-admission-control.md).
+
+- [ ] A refused connection takes a worker out at once
+- [ ] One retry on the other worker, never after the status line
+- [ ] `--max-in-flight`: a request that does not fit gets a `429` and reserves nothing
+- [ ] Simulator with the limit; predictions committed
+- [ ] Week 5 Slurm job; rejections in `summarize.py`
+- [ ] Two kill drills on real vLLM
+- [ ] Limit on and off on two GPUs, Report 05
+- [ ] Rejections, the limit and retries on the dashboard
+
 ## Week 6 milestone (Jan 4 – Jan 10, 2027; started Dec 23, before Week 5)
 
 Gate: **one command starts the whole stack with its dashboard, on mock workers;

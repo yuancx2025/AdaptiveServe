@@ -15,14 +15,15 @@ The gateway moved from Go to Python on Dec 6, 2026
 (docs/decisions/0004-python-gateway.md). The Go version is the tag
 `go-gateway-v0.1`.
 
-Current week: **Week 6**, pulled ahead of Week 5 on Dec 23 because the cluster's
-GPUs are unreachable. Gate: `make observe` starts the whole mock stack with its
-dashboard; `/metrics` agrees exactly with the request log and `/debug/workers`;
-scraping does not disturb the streams; and faults can be named from the dashboard
-alone. The plan is docs/plans/week6-observability.md. Week 5 (admission control
-and retries, still a draft plan) comes next: `rejected`, the limit, `spill` and
-retries do not exist yet. Weeks 7 and 8 are in the README roadmap. Don't build
-later-week features unless asked.
+Current week: **Week 5** (gate: a dead replica costs only the streams it had
+already started, with one retry on the other replica and never after the status
+line; no replica holds more requests than `--max-in-flight`, and what does not fit
+gets a `429` at once; `cost-aware` compared with and without the limit on two GPUs,
+on P2 and P4, with identical prompts and arrival times and predictions committed
+first). The plan is docs/plans/week5-admission-control.md and the checklist is in
+the README. Most of Week 6 (metrics and the dashboard,
+docs/plans/week6-observability.md) was built first, on Dec 23. Weeks 7 and 8 are in
+the README roadmap. Don't build later-week features unless asked.
 
 ## Commands
 

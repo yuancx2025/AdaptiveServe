@@ -105,7 +105,7 @@ was far too pessimistic about P4 without a limit (p95 16.9 s against 4.2 s measu
 | W5-4 | Predictions and the Week 5 job | W5-3 | local |
 | GPU-7 | Bring-up and two kill drills | W5-4 | cluster, 2 GPUs |
 | GPU-8 | 14 runs, limit on and off, Report 05 | GPU-7 | cluster, 2 GPUs |
-| W5-5 | Show it on the dashboard | W5-3, PR #23 | local |
+| W5-5 | Show it on the dashboard | W5-3 | local |
 
 This builds from `main`. It does not use PR #18 or #19, and Week 5 gets the first GPU
 session.
@@ -118,13 +118,13 @@ a started stream is not retried, and predictions before the runs.
 
 ## W5-0: Set the repo to Week 5
 
-- [ ] Decide on PR #23 (the dashboard) first. It changes `proxy.py`, `registry.py` and
+- [x] Decide on PR #23 (the dashboard) first (merged December 29). It changes `proxy.py`, `registry.py` and
       the mock worker, so merging it before W5-1 saves a conflict later. It also fixes
       a `502` on idle connections, and its mock can queue like vLLM
       (`--max-running`), which the tests below can use.
-- [ ] `CLAUDE.md`: current week and gate. The retry rule becomes "before the status
+- [x] `CLAUDE.md`: current week and gate. The retry rule becomes "before the status
       line" (W5-2). Add an admission invariant (W5-3).
-- [ ] `README.md`: Week 5 checklist that links this plan.
+- [x] `README.md`: Week 5 checklist that links this plan.
 
 **Verify:** `make test`, `make lint` and `make smoke` pass before any Week 5 code.
 
