@@ -75,6 +75,8 @@ pass. [Plan](docs/plans/week4-cost-routing.md).
 
 [GPU-4 pilot evidence](experiments/raw/week4-pilot/) · [Frozen GPU-5 design and SIMULATED predictions](docs/reports/04-preregistered-predictions.md). **Gate passed:** 52/52 cells, 83,200/83,200 completed requests with zero failures; peak gateway CPU 30% of one core and maximum per-replica cache-estimate gap 0.67 percentage points. [Validation](docs/reports/week4/validation.json). Cost-aware improves mean per-round p95 TTFT over prefix-aware by 5.3% (P2) and 4.9% (P3) at 13 req/s; the moderate-rate P2 comparison is effectively neutral and P4 is negative. See the full report for limitations and reproduction.
 
+**Post-hoc follow-up (separate from the completed Week 4 gate):** [evidence audit, cold-start sensitivity, P4 slot-pressure diagnosis, simulated P5 mechanism screen and CPU routing verification](docs/reports/week4-followup/README.md). After two failed CPU preflights, the semantics-preserving shared index optimization passed all eight original live routing arms (worst p99 0.909 ms), 364 regression tests, ten live feature drives and exact tokenizer trace revalidation. The bounded two-GPU P5 feasibility pilot completed 2,936/2,936 requests (1,600 measured), with all four policies achieving 5.940 SLO goodput req/s and routing p99 below 1 ms on the GPU node. **Feasibility NO-GO:** cost-aware reached 4/400 strict diversions, but the gap-8 reference had 6/67 pressure ticks (8.96%, below the frozen 10% requirement). No confirmation or cost-model change is justified; the original Week 4 PASS is unchanged.
+
 ## Architecture boundary
 
 ```

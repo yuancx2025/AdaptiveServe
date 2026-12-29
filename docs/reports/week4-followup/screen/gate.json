@@ -1,0 +1,17 @@
+{
+  "simulated": true,
+  "status": "GO-CPU-COVERAGE",
+  "candidate": "C1",
+  "rates": [
+    6
+  ],
+  "seeds": [
+    4101,
+    4102,
+    4103
+  ],
+  "python": "3.12.12",
+  "cells": 18,
+  "boundary_audit": "Both passing C1 rate-6 seeds have diversions across all four quartiles and 8 and 9 separate measured epochs, zero within first second after a rotation; total engine waiting at diversion dispatches at most one. Not exclusively a boundary backlog artifact.",
+  "not_gpu_approval": true
+}
