@@ -22,12 +22,15 @@ def main() -> None:
     ap.add_argument("--ttft", type=parse_duration, default=cfg.ttft, help="delay before the first token")
     ap.add_argument("--itl", type=parse_duration, default=cfg.itl, help="delay between tokens")
     ap.add_argument("--tokens", type=int, default=cfg.default_tokens, help="tokens when max_tokens is unset")
+    ap.add_argument("--max-running", type=int, default=0, help="requests that run at once; the rest wait (0 = all)")
     ap.add_argument("--fail-after", type=int, default=0, help="abort every stream after N tokens (0 = never)")
     ap.add_argument("--cache-blocks", type=int, default=0, help="prefix cache size in 64-token blocks (0 = no cache)")
     ap.add_argument(
         "--prefill-per-block", type=parse_duration, default=0.0, help="extra TTFT per uncached block of the prompt"
     )
     args = ap.parse_args()
+    if args.max_running < 0:
+        ap.error("--max-running must not be negative")
     if args.cache_blocks < 0:
         ap.error("--cache-blocks must not be negative")
 
@@ -36,6 +39,7 @@ def main() -> None:
         ttft=args.ttft,
         itl=args.itl,
         default_tokens=args.tokens,
+        max_running=args.max_running,
         fail_after=args.fail_after,
         cache_blocks=args.cache_blocks,
         prefill_per_block=args.prefill_per_block,

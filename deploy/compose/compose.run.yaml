@@ -1,0 +1,31 @@
+# One recorded or replayed run in the local Grafana: `make observe-run` and
+# `make observe-replay`. Nothing is scraped. Its project and its ports are not
+# those of compose.yaml, so both can run at the same time.
+name: adaptiveserve-run
+
+services:
+  prometheus:
+    extends: {file: compose.yaml, service: prometheus}
+    # Prometheus writes to the data it opens. So the run is mounted read-only, and
+    # Prometheus gets a copy inside its container, or blocks made from a replay.
+    # The short lookback ends a line where its samples end: a replay has none of
+    # the markers that Prometheus stores when a target disappears.
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - |
+        if [ -f /recording/replay.om ]; then
+          promtool tsdb create-blocks-from openmetrics /recording/replay.om /tmp/data
+        else
+          cp -R /recording /tmp/data
+        fi
+        exec prometheus --config.file=/dev/null --storage.tsdb.path=/tmp/data \
+          --storage.tsdb.retention.time=100y --query.lookback-delta=5s
+    volumes: !override
+      - {type: bind, source: "${RECORDING}", target: /recording, read_only: true}
+    networks: !override [default]
+    ports: !override ["127.0.0.1:${PROMETHEUS_PORT:-9091}:9090"]
+
+  grafana:
+    extends: {file: compose.yaml, service: grafana}
+    networks: !override [default]
+    ports: !override ["127.0.0.1:${GRAFANA_PORT:-3001}:3000"]
