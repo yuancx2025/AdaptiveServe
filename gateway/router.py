@@ -30,7 +30,7 @@ from typing import Any
 
 from gateway.cost import NO_WORK, CostModel
 from gateway.kvindex import BLOCK_BYTES, PrefixIndex, Prompt, read_prompt
-from gateway.proxy import RequestState, Scope, Selection
+from gateway.proxy import RequestState, RouteCandidateEvidence, RouteEvidence, Scope, Selection
 from gateway.registry import Health, Registry, WorkerState
 
 
@@ -142,11 +142,17 @@ class Router:
         index: PrefixIndex | None = None,
         affinity: Affinity | None = None,
         cost: CostModel | None = None,
+        *,
+        benchmark_diagnostics: bool = False,
     ) -> None:
         if policy not in POLICIES:
             raise ValueError(f"unknown policy {policy!r} (choose from {', '.join(POLICIES)})")
         if policy in NEEDS_INDEX and index is None:
             raise ValueError(f"policy {policy!r} needs a prefix index")
+        if benchmark_diagnostics and (index is None or len(registry.states) != 2):
+            raise ValueError("benchmark diagnostics require an index and exactly two configured workers")
+        self.benchmark_diagnostics = benchmark_diagnostics
+        self._diagnostic_min_match = (affinity or Affinity()).min_match_bytes
         self.registry = registry
         self.name = policy
         self.index = index
@@ -180,6 +186,32 @@ class Router:
         ws = chosen.state
         work = self.cost.estimate(prompt, chosen.matched_bytes)
         selection = Selection(ws.worker, ws.in_flight, route_reason=reason, work=work)
+        if self.benchmark_diagnostics:
+            # Same-state pure shadow choices; don't touch the index, last
+            # selection, counters, or reservations. Fixed at <=2 candidates.
+            def shadow(gap: int) -> str:
+                settings = Affinity(gap, self._diagnostic_min_match)
+                return prefix_aware(candidates, prompt, settings)[0].state.worker.id
+
+            evidence = RouteEvidence(
+                tuple(
+                    RouteCandidateEvidence(
+                        c.state.worker.id,
+                        c.matched_bytes,
+                        c.state.in_flight,
+                        c.state.reserved_prefill_tokens,
+                        c.state.reserved_decode_tokens,
+                        self.cost.score(
+                            c.state.reserved_prefill_tokens, c.state.reserved_decode_tokens, prompt, c.matched_bytes
+                        ).queue,
+                    )
+                    for c in candidates
+                ),
+                shadow(1_000_000),
+                shadow(8),
+                least_request(candidates, prompt)[0].state.worker.id,
+            )
+            selection = replace(selection, route_evidence=evidence)
         if self.name in USES_COST:
             score = self.cost.score(ws.reserved_prefill_tokens, ws.reserved_decode_tokens, prompt, chosen.matched_bytes)
             selection = replace(selection, score=score)

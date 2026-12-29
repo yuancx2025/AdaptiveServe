@@ -67,7 +67,27 @@ shape, as prefix-aware does.
 - On workloads where every request has the same input and output length,
   cost-aware is close to prefix-aware with a gap of about 2/α. Only mixed
   lengths (P4) test what work-awareness adds.
+- Measured in Week 4 at α = 0.1
+  ([Report 04](../reports/04-cost-routing.md#post-hoc-analyses), post-hoc): on
+  the uniform-length cache workloads (P1 to P3) the policy almost never leaves a
+  cached replica. It diverted 2 of 16,000 requests, because it needs a gap of
+  about 23 requests and the two replicas together held about 15. Those runs do
+  not show whether weighing work against a cached prefix helps.
+- P4 is a measured case where the ledger may overstate load. Cost-aware had a
+  worse p95 TTFT and goodput than least-request in all three rounds. One
+  possible cause is the overstatement in the first point above: prefill and
+  `max_tokens` stay reserved while a request is mostly done. This is a
+  hypothesis. It gives the deferred alternative, freeing the prefill at the
+  first byte, a case to be tested on.
 - `n > 1` is counted as one output. No benchmark sends it.
 - Routing took 0.21 ms at p50 and 0.31 ms at p99 for cost-aware with 32 KB
   prompts and two workers (0.14 and 0.22 ms for prefix-aware), measured on a
   cloud container, one pick at a time.
+
+### Post-hoc follow-up (Dec 21, 2026)
+
+See the [Week 4 follow-up](../reports/week4-followup/README.md). The original measured P2/P3 advantage is small relative to prefix-aware routing, P2 recorded zero cost-aware load diversions, and the saturated P4 control is negative. The exploratory simulator replay did not justify changing the production cost formula. Keep its frozen coefficients, add opt-in bounded route diagnostics for P5, and compare with affinity-only under churn before deciding on a slot-pressure term or reservation-lifetime changes. This is a hypothesis and feasibility protocol, not a new measured efficacy claim.
+
+### P5 feasibility decision (Dec 29, 2026)
+
+The bounded two-GPU P5 pilot was valid but failed its preregistered reference-pressure gate. All four policies attained identical SLO goodput; cost-aware made four strict diversions (1.00%) but did not demonstrate a performance benefit over affinity-only. See the [measured addendum](../reports/week4-followup/README.md#measured-p5-feasibility-result-dec-21-audited-dec-29-2026). Keep the frozen coefficients and ledger lifetime unchanged; no confirmatory GPU run is warranted under this protocol. Any slot-pressure-aware or residual-work-aware alternative requires a separate hypothesis and new verification.

@@ -2,6 +2,9 @@
 
 Run on sanitized run directories, not the private server logs. No GPU required.
 An incomplete or failed audit produces a draft and exits nonzero.
+
+--warmup-seconds adds post-hoc tables (post-hoc.md, post-hoc-cells.csv) that
+explain the preregistered results. It changes none of the other outputs.
 """
 
 from __future__ import annotations
@@ -9,15 +12,24 @@ from __future__ import annotations
 import argparse
 import csv
 import html
+import itertools
 import json
 import math
 import statistics
-from collections import defaultdict
+import sys
+from collections import Counter, defaultdict
+from functools import partial
 from pathlib import Path
 
 POLICIES = ("round-robin", "least-request", "prefix-aware", "cost-aware")
 CONDITIONS = (("P2", 13, 3), ("P3", 13, 3), ("P2", 8, 1), ("P1", 13, 3), ("P4", 5, 3))
 COLORS = ("#8b95a5", "#e09f3e", "#3479a9", "#208265")
+TTFT_SLO_MS, TPOT_SLO_MS = 1000, 40
+CUTOFFS_S = (0, 15, 20, 30, 45, 60)
+SLOW_TTFT_MS = (300, 1000)
+P4_BANDS = ((64, 191), (192, 319), (320, 448))
+P4_WINDOW_S = 30
+PAIRS = (("cost-aware", "prefix-aware"), ("cost-aware", "least-request"), ("prefix-aware", "least-request"))
 
 
 def read_csv(path):
@@ -150,6 +162,313 @@ def trace(path, run, name):
     svg_save(path, "P3 cost-aware, high rate, round 1 — reserved tokens vs engine counts", body)
 
 
+def percentile(values, q):
+    """Linear interpolation, as in numpy and so in vLLM's own percentiles."""
+    ordered = sorted(values)
+    if not ordered:
+        raise ValueError("no values")
+    at = (len(ordered) - 1) * q / 100
+    low = math.floor(at)
+    high = min(low + 1, len(ordered) - 1)
+    return ordered[low] + (ordered[high] - ordered[low]) * (at - low)
+
+
+def send_offsets(result):
+    first = min(result["start_times"])
+    return [t - first for t in result["start_times"]]
+
+
+def after_warmup(result, warmup_seconds, *, ttft_slo_ms=TTFT_SLO_MS, tpot_slo_ms=TPOT_SLO_MS):
+    """Statistics of the requests sent at least `warmup_seconds` after the first.
+
+    `result` is one `vllm bench serve --save-detailed` JSON. A cutoff of 0 gives
+    vLLM's own p95 TTFT and goodput. Goodput divides by the run's duration after
+    the cutoff. A failed request counts as sent, never as good, and has no TTFT:
+    vLLM records 0 for it, which would lower the percentiles.
+    """
+    if warmup_seconds < 0:
+        raise ValueError("the warm-up cannot be negative")
+    span = result["duration"] - warmup_seconds
+    sent = good = 0
+    ttfts, latencies = [], []
+    columns = (send_offsets(result), *(result[k] for k in ("ttfts", "latencies", "output_lens", "errors")))
+    for offset, ttft, latency, tokens, error in zip(*columns, strict=True):
+        if offset < warmup_seconds:
+            continue
+        sent += 1
+        if error:
+            continue
+        ttfts.append(ttft * 1000)
+        latencies.append(latency)
+        tpot = (latency - ttft) / (tokens - 1) * 1000 if tokens > 1 else 0
+        good += ttft * 1000 <= ttft_slo_ms and tpot <= tpot_slo_ms
+    if not ttfts:
+        raise ValueError(f"no completed request was sent after {warmup_seconds} s")
+    return {
+        "sent": sent,
+        "p50_ttft_ms": percentile(ttfts, 50),
+        "p95_ttft_ms": percentile(ttfts, 95),
+        "goodput": good / span,
+        "good_pct": 100 * good / sent,
+        "mean_latency_s": statistics.mean(latencies),
+        "mean_in_flight": sum(latencies) / span,
+    }
+
+
+def cold_start_share(result, warmup_seconds, slow_ttft_ms):
+    """How many of the slow requests were sent before the cutoff, and when the last slow one was sent."""
+    slow = [t for t, ttft in zip(send_offsets(result), result["ttfts"], strict=True) if ttft * 1000 > slow_ttft_ms]
+    return {
+        "slow": len(slow),
+        "slow_cold": sum(t < warmup_seconds for t in slow),
+        "last_slow_sent_s": max(slow, default=None),
+    }
+
+
+def route_reasons(before, after):
+    """Requests per routing reason during a cell, from its two /debug/workers snapshots."""
+    counts = Counter()
+    for snapshot, sign in ((after, 1), (before, -1)):
+        for worker in snapshot["workers"]:
+            for reason, n in worker["prefix"].get("reasons", {}).items():
+                counts[reason] += sign * n
+    return counts
+
+
+def paired_differences(ours, base, *, relative):
+    """`ours` minus `base` for each round, in percent of `base` if relative."""
+    return [(a / b - 1) * 100 if relative else a - b for a, b in zip(ours, base, strict=True)]
+
+
+def p95_ttft_by_output_band(result):
+    pairs = list(zip(result["output_lens"], result["ttfts"], strict=True))
+    return [percentile([t * 1000 for n, t in pairs if low <= n <= high], 95) for low, high in P4_BANDS]
+
+
+def median_ttft_by_window(result, window_seconds=P4_WINDOW_S):
+    windows = defaultdict(list)
+    for offset, ttft in zip(send_offsets(result), result["ttfts"], strict=True):
+        windows[int(offset // window_seconds)].append(ttft * 1000)
+    return {i: statistics.median(windows[i]) for i in sorted(windows)}
+
+
+def md_table(header, rows):
+    lines = ["| " + " | ".join(header) + " |", "|---" * len(header) + "|"]
+    return [*lines, *("| " + " | ".join(str(c) for c in row) + " |" for row in rows), ""]
+
+
+def rounds(cells, w, rate, policy, value):
+    """`value(cell)` for each round of one configuration, in round order."""
+    return [value(cells[key]) for key in sorted(cells) if key[:3] == (w, rate, policy)]
+
+
+def mean_of(cells, w, rate, policy, value):
+    return statistics.mean(rounds(cells, w, rate, policy, value))
+
+
+def window_stat(name, cutoff):
+    return lambda cell: cell["windows"][cutoff][name]
+
+
+def warmup_tables(cells, cutoffs, warmup):
+    lines = [f"## Full run against after {warmup:g} s", ""]
+    for name, label, digits in (("p95_ttft_ms", "p95 TTFT (ms)", 0), ("goodput", "Goodput (req/s)", 2)):
+        rows = [
+            [
+                f"{w} @ {rate}",
+                span,
+                *(f"{mean_of(cells, w, rate, p, window_stat(name, c)):,.{digits}f}" for p in POLICIES),
+            ]
+            for w, rate, _ in CONDITIONS
+            for span, c in (("full run", 0), (f"after {warmup:g} s", warmup))
+        ]
+        lines += md_table([label, "Requests", *POLICIES], rows)
+
+    def share(cell, ms):
+        s = cold_start_share(cell["result"], warmup, ms)
+        return f"{s['slow_cold']}/{s['slow']} ({s['last_slow_sent_s']:.1f} s)" if s["slow"] else "0/0"
+
+    lines += [
+        f"## Slow requests sent in the first {warmup:g} s",
+        "",
+        "Each round: sent before the cutoff / all slow requests (send time of the last slow one).",
+        "",
+    ]
+    for ms in SLOW_TTFT_MS:
+        rows = [
+            [f"{w} @ {rate}", *("; ".join(rounds(cells, w, rate, p, partial(share, ms=ms))) for p in POLICIES)]
+            for w, rate, _ in CONDITIONS
+        ]
+        lines += md_table([f"TTFT > {ms} ms", *POLICIES], rows)
+
+    rows = [
+        [
+            f"{w} @ {rate}",
+            p,
+            *(f"{mean_of(cells, w, rate, p, window_stat('p95_ttft_ms', c)):,.0f}" for c in cutoffs),
+        ]
+        for w, rate, _ in CONDITIONS
+        for p in POLICIES
+    ]
+    return [
+        *lines,
+        "## p95 TTFT (ms) at each cutoff",
+        "",
+        *md_table(["Workload", "Policy", *(f"{c:g} s" for c in cutoffs)], rows),
+    ]
+
+
+def paired_table(cells, warmup):
+    metrics = (
+        ("p95 TTFT, full run", window_stat("p95_ttft_ms", 0), "ms"),
+        (f"p95 TTFT, after {warmup:g} s", window_stat("p95_ttft_ms", warmup), "ms"),
+        ("goodput, full run", window_stat("goodput", 0), "req/s"),
+        ("cache hits, full run", lambda cell: cell["hit_pct"], "pp"),
+    )
+    rows = []
+    for (w, rate, n), (policy, base), (label, value, unit) in itertools.product(CONDITIONS, PAIRS, metrics):
+        ours, theirs = (rounds(cells, w, rate, p, value) for p in (policy, base))
+        latency = unit == "ms"  # shown in percent, and lower is better
+        diffs = paired_differences(ours, theirs, relative=latency)
+        better = sum(d < 0 if latency else d > 0 for d in diffs)
+        gap, spread = statistics.mean(ours) - statistics.mean(theirs), max(theirs) - min(theirs)
+        digits = 1 if latency else 2
+        rows.append(
+            [
+                f"{w} @ {rate}",
+                f"{policy} vs {base}",
+                label,
+                *(f"{d:+.1f}%" if latency else f"{d:+.2f}" for d in diffs),
+                *["–"] * (3 - n),
+                f"{better}/{n}",
+                f"{gap:+,.{digits}f} {unit}",
+                f"{spread:,.{digits}f} {unit}" if n > 1 else "–",
+            ]
+        )
+    header = ["Workload", "Policies", "Metric", "Round 1", "Round 2", "Round 3", "Better in", "Mean gap", "Range"]
+    return [
+        "## Policies paired by round",
+        "",
+        "Rounds share prompts and arrival times, so each round compares like with like. Differences are the first "
+        "policy minus the second. Range is the second policy's largest round minus its smallest.",
+        "",
+        *md_table(header, rows),
+    ]
+
+
+def diversion_table(cells, params, warmup):
+    rows = []
+    for w, rate, _ in CONDITIONS:
+        for p in ("prefix-aware", "cost-aware"):
+            diverted, unmatched = (
+                rounds(cells, w, rate, p, lambda cell, reason=r: cell["reasons"][reason]) for r in ("load", "no_match")
+            )
+            latency, in_flight = (
+                mean_of(cells, w, rate, p, window_stat(name, warmup)) for name in ("mean_latency_s", "mean_in_flight")
+            )
+            rows.append(
+                [
+                    f"{w} @ {rate}",
+                    p,
+                    ", ".join(map(str, diverted)),
+                    f"{statistics.mean(diverted):.1f}",
+                    ", ".join(map(str, unmatched)),
+                    f"{latency:.2f}",
+                    f"{in_flight:.1f}",
+                ]
+            )
+    header = [
+        "Workload",
+        "Policy",
+        "Diverted, each round",
+        "Mean",
+        "No cached prefix, each round",
+        f"Mean latency after {warmup:g} s (s)",
+        f"Mean in flight after {warmup:g} s, both replicas",
+    ]
+    alpha, beta_p, beta_d, prefix, suffix, output = (
+        number(params, k) for k in ("alpha", "beta_p", "beta_d", "prefix_len", "suffix_len", "output_len")
+    )
+    saved, queued = beta_p * prefix, alpha * (beta_p * suffix + beta_d * output)
+    return [
+        "## Requests diverted from their cached replica for load",
+        "",
+        "Requests per cell, from the route snapshots taken before and after it.",
+        "",
+        *md_table(header, rows),
+        f"On the P1–P3 request shape a cached prefix saves {beta_p:g} × {prefix:g} = {saved:.1f} ms-equivalent. "
+        f"Each queued cache hit adds {alpha:g} × ({beta_p:g} × {suffix:g} + {beta_d:g} × {output:g}) = {queued:.1f}. "
+        "Cost-aware therefore leaves a cached replica only when it holds about "
+        f"{saved / queued:.0f} more requests than the other one.",
+        "",
+    ]
+
+
+def p4_tables(cells):
+    p4 = next((w, rate) for w, rate, _ in CONDITIONS if w == "P4")
+    rows = []
+    for p in POLICIES:
+        by_band = zip(*rounds(cells, *p4, p, lambda cell: p95_ttft_by_output_band(cell["result"])), strict=True)
+        rows.append([p, *(f"{statistics.mean(values):,.0f}" for values in by_band)])
+    lines = [
+        "## P4 by output length",
+        "",
+        "p95 TTFT (ms) of the requests in each band, mean of rounds.",
+        "",
+        *md_table(["Policy", *(f"{low}–{high} tokens" for low, high in P4_BANDS)], rows),
+        f"## P4 median TTFT (ms) by {P4_WINDOW_S} s window of send time",
+        "",
+    ]
+    theirs, ours = (
+        rounds(cells, *p4, p, lambda cell: median_ttft_by_window(cell["result"]))
+        for p in ("least-request", "cost-aware")
+    )
+    starts = sorted({k for windows in (*theirs, *ours) for k in windows})
+    rows = []
+    for i, (base, cost) in enumerate(zip(theirs, ours, strict=True), 1):
+        both = base.keys() & cost.keys()
+        higher = f"{sum(cost[k] > base[k] for k in both)}/{len(both)}"
+        for p, windows, count in (("least-request", base, ""), ("cost-aware", cost, higher)):
+            rows.append([i, p, *(f"{windows[k]:,.0f}" if k in windows else "–" for k in starts), count])
+    return lines + md_table(
+        ["Round", "Policy", *(f"{k * P4_WINDOW_S} s" for k in starts), "Cost-aware higher in"], rows
+    )
+
+
+def post_hoc(out, cells, params, warmup):
+    """Write the post-hoc tables. `cells` maps (workload, rate, policy, round) to an audited
+    cell: `result` (the vLLM JSON), `reasons` (route_reasons) and `hit_pct`."""
+    cutoffs = sorted({*CUTOFFS_S, warmup})
+    cells = {
+        key: {**cell, "windows": {c: after_warmup(cell["result"], c) for c in cutoffs}} for key, cell in cells.items()
+    }
+    write_csv(
+        out / "post-hoc-cells.csv",
+        [
+            {"workload": w, "rate": rate, "policy": p, "round": n, "cutoff_s": f"{c:g}", **cell["windows"][c]}
+            for (w, rate, p, n), cell in sorted(cells.items(), key=lambda item: item[0])
+            for c in cutoffs
+        ],
+    )
+    lines = [
+        "# Week 4 post-hoc tables",
+        "",
+        "**Post-hoc: none of this was preregistered.** It explains the full-run results in "
+        "[Report 04](../04-cost-routing.md) and does not replace them. "
+        f"Written by `benchmarks/week4_report.py --warmup-seconds {warmup:g}`. Do not edit by hand.",
+        "",
+        "Means are means of per-round statistics. A cutoff keeps the requests sent at least that long after the "
+        "first one, and goodput divides by the run time after it. Every cell at every cutoff is in "
+        "[post-hoc-cells.csv](post-hoc-cells.csv).",
+        "",
+        *warmup_tables(cells, cutoffs, warmup),
+        *paired_table(cells, warmup),
+        *diversion_table(cells, params, warmup),
+        *p4_tables(cells),
+    ]
+    (out / "post-hoc.md").write_text("\n".join(lines))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("runs", nargs="+", type=Path)
@@ -157,6 +476,11 @@ def main():
     ap.add_argument("--predictions-dir", required=True, type=Path)
     ap.add_argument("--job-status", required=True, type=Path, help="sacct -X -n -P -o State,ExitCode")
     ap.add_argument("--commit", required=True, help="Exact preregistered checkout SHA")
+    ap.add_argument(
+        "--warmup-seconds",
+        type=float,
+        help="Also write post-hoc tables that leave out requests sent before this many seconds",
+    )
     args = ap.parse_args()
     out = args.output
     out.mkdir(parents=True, exist_ok=True)
@@ -164,6 +488,7 @@ def main():
     errors, warnings, rows, observed, paired = [], [], [], set(), {}
     trace_source = None
     p4 = defaultdict(list)
+    audited = {}
     peak_cpu = peak_gap = max_send_delta = 0.0
     completed = 0
 
@@ -308,6 +633,12 @@ def main():
                     "failed": int(result["failed"]),
                 }
                 rows.append(cells)
+                if args.warmup_seconds is not None:
+                    audited[w, rate, policy, round_] = {
+                        "result": {k: v for k, v in result.items() if k != "itls"},
+                        "reasons": route_reasons(b, a),
+                        "hit_pct": cells["hit_pct"],
+                    }
             except (OSError, KeyError, ValueError, TypeError, ZeroDivisionError, IndexError) as exc:
                 errors.append(f"{name}: missing/invalid cell evidence: {type(exc).__name__}: {exc}")
 
@@ -477,6 +808,11 @@ def main():
         "",
     ]
     (out / "04-cost-routing.md").write_text("\n".join(lines))
+    if args.warmup_seconds is not None:
+        if errors:
+            print("post-hoc tables not written: the audit failed", file=sys.stderr)
+        else:
+            post_hoc(out, audited, params, args.warmup_seconds)
     print(json.dumps(result, indent=2))
     return 0 if not errors else 1
 
