@@ -39,3 +39,4 @@ Each feature file has an H1 and one paragraph on the user-visible behavior, then
 - [Cache events](./cache-events.md): a gateway can follow what the workers report about their caches, so it notices evictions, survives a restart, and logs what other index settings would have done.
 - [Cost-aware routing](./cost-routing.md): requests go to the worker with the least estimated work, weighing a cached prefix against queued work, and reserved work returns to 0.
 - [Worker health and readiness](./health.md): a worker that fails its health checks gets no new requests until it recovers; `/readyz` is 503 when no worker is up.
+- [Metrics](./metrics.md): `/metrics` counts every request once by outcome, agrees with the request log and `/debug/workers`, and shows overdue requests while they wait.

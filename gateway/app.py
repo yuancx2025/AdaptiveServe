@@ -4,8 +4,8 @@ lifespan handling so the upstream connection pool is closed on shutdown.
 With a router (several --worker flags) it also serves /readyz and
 /debug/workers, and runs the health monitor: the first probe round finishes
 before the gateway takes traffic, and probing stops before the pool closes.
-The same goes for the feed of cache events, if there is one.
-Neither endpoint goes through the proxy, so neither reserves a worker.
+The same goes for the feed of cache events, if there is one. With metrics it
+serves /metrics. None of these goes through the proxy, so none reserves a worker.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import json
 from typing import TYPE_CHECKING
 
 from gateway.health import HealthMonitor
+from gateway.metrics import Metrics
 from gateway.proxy import Proxy, Receive, Scope, Send
 from gateway.registry import Health
 from gateway.router import Router
@@ -23,7 +24,11 @@ if TYPE_CHECKING:  # it needs packages that a gateway without events does not ha
 
 
 def build_app(
-    proxy: Proxy, router: Router | None = None, monitor: HealthMonitor | None = None, feed: EventFeed | None = None
+    proxy: Proxy,
+    router: Router | None = None,
+    monitor: HealthMonitor | None = None,
+    metrics: Metrics | None = None,
+    feed: EventFeed | None = None,
 ):
     async def app(scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -41,6 +46,8 @@ def build_app(
             elif get and path == "/debug/workers" and router is not None:
                 body = json.dumps(router.snapshot()).encode()
                 await _respond(send, 200, b"application/json", body)
+            elif get and path == "/metrics" and metrics is not None:
+                await _respond(send, 200, b"text/plain; version=0.0.4; charset=utf-8", metrics.render())
             elif path.startswith("/v1/"):
                 await proxy(scope, receive, send)
             else:

@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: adaptiveserve
+    type: file
+    allowUiUpdates: false  # grafana/dashboard.py is the source; try changes in the browser, then write them there
+    options:
+      path: /etc/grafana/dashboards

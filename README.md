@@ -77,6 +77,27 @@ pass. [Plan](docs/plans/week4-cost-routing.md).
 
 **Post-hoc follow-up (separate from the completed Week 4 gate):** [evidence audit, cold-start sensitivity, P4 slot-pressure diagnosis, simulated P5 mechanism screen and CPU routing verification](docs/reports/week4-followup/README.md). After two failed CPU preflights, the semantics-preserving shared index optimization passed all eight original live routing arms (worst p99 0.909 ms), 364 regression tests, ten live feature drives and exact tokenizer trace revalidation. The bounded two-GPU P5 feasibility pilot completed 2,936/2,936 requests (1,600 measured), with all four policies achieving 5.940 SLO goodput req/s and routing p99 below 1 ms on the GPU node. **Feasibility NO-GO:** cost-aware reached 4/400 strict diversions, but the gap-8 reference had 6/67 pressure ticks (8.96%, below the frozen 10% requirement). No confirmation or cost-model change is justified; the original Week 4 PASS is unchanged.
 
+## Week 6 milestone (Jan 4 – Jan 10, 2027; started Dec 23, before Week 5)
+
+Gate: **one command starts the whole stack with its dashboard, on mock workers;
+`/metrics` agrees exactly with the request log; scraping disturbs nothing; and
+faults can be named from the dashboard alone.** No GPU needed.
+[Plan](docs/plans/week6-observability.md) · [Runbook](docs/runbook.md).
+
+![Week 4's GPU run on the dashboard: four policies serve the same 13 requests per second, but only two answer in time](docs/images/dashboard-week4-replay.jpg)
+
+*Week 4's GPU run replayed: round robin, least-request, prefix-aware, cost-aware.*
+
+- [x] `/metrics` on the gateway, read from the state behind `/debug/workers` ([0010](docs/decisions/0010-metrics.md))
+- [x] Mock worker with vLLM's slots, queue, prefill and inter-token metrics
+- [x] Compose stack: two mocks, gateway, load, Prometheus, Grafana (`make observe`)
+- [x] Dashboard of 13 panels, tested against a real vLLM 0.34.0 scrape and with known answers
+- [x] Six fault drills, each checked automatically (`deploy/compose/drill.py check`)
+- [x] Week 4's GPU run replayed on the dashboard (`make observe-replay`)
+- [ ] Five blind draws named from the dashboard alone (`drill.py blind`)
+- [ ] Prometheus inside a real Slurm job (written and tested in a container, not on the cluster)
+- [ ] After Week 5: rejections, the limit, `spill` and retries on the dashboard
+
 ## Architecture boundary
 
 ```
@@ -140,6 +161,10 @@ curl -s localhost:8080/debug/workers   # per worker: health, requests in flight 
 curl -s -o /dev/null -w '%{http_code}\n' localhost:8080/readyz   # 200 while any worker is up, else 503
 ```
 
+With Docker, `make observe` starts all of this with traffic, Prometheus and a
+Grafana dashboard at <http://127.0.0.1:3000> (mock data). The
+[runbook](docs/runbook.md) says how to read it, and `make observe-down` stops it.
+
 To follow each worker's prefix cache, add `--policy prefix-aware
 --prefix-index-bytes N`, where N is a replica's KV cache size in tokens, times the
 bytes per token of your text (about 4 for ordinary English; measure it). Start the mocks with `--cache-blocks 3000 --prefill-per-block 5ms` to
@@ -196,7 +221,8 @@ process on one event loop, so that is where its limit shows first.
 | `gateway/kvindex.py`, `cacheview.py` | Week 3: which prompt prefixes each worker probably has cached; how long to assume so |
 | `gateway/observed.py`, `kvevents.py` | what vLLM reports it has cached, and the listener for its events (off by default) |
 | `gateway/cost.py` | Week 4: each request's estimated work, and the cost-aware score |
-| `gateway/admission`, `metrics` | Weeks 5–6 |
+| `gateway/metrics.py` | Week 6: what `GET /metrics` tells Prometheus |
+| `gateway/admission` | Week 5 |
 | `mockworker/` | `python -m mockworker`: CPU fake vLLM (TTFT/ITL knobs, crash injection, prefix cache and its events) |
 | `tests/unit`, `tests/e2e` | per-module tests; gateway + mockworker over real sockets |
 | `learning/` | theory scripts and notes, one folder per topic |

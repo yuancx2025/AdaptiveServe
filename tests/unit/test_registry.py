@@ -63,6 +63,7 @@ def test_bad_release_is_logged_and_clamped(caplog, worker_id: str, msg: str) -> 
         reg.release(worker_id)  # must not raise
     assert reg.states[0].in_flight == 0
     assert len(caplog.records) == 1 and msg in caplog.records[0].getMessage()
+    assert reg.ledger_corrections == 1
 
 
 def reserved(reg: Registry, i: int = 0) -> tuple[int, int, int]:
@@ -80,6 +81,7 @@ def test_work_is_reserved_and_released_with_the_slot() -> None:
     assert reserved(reg) == (1, 30, 16)
     reg.release("a", Work(30, 16))
     assert reserved(reg) == (0, 0, 0)
+    assert reg.ledger_corrections == 0
 
 
 def test_releasing_more_work_than_reserved_clamps_each_counter_and_logs(caplog) -> None:
@@ -91,6 +93,7 @@ def test_releasing_more_work_than_reserved_clamps_each_counter_and_logs(caplog) 
         reg.release("a", Work(50, 64))  # decode underflows, prefill does not
     assert reserved(reg) == (1, 50, 0)
     assert [r.getMessage() for r in caplog.records] == ["release of more work than reserved"]
+    assert reg.ledger_corrections == 1
 
 
 def test_work_left_with_nothing_in_flight_is_logged_and_cleared(caplog) -> None:
@@ -102,6 +105,7 @@ def test_work_left_with_nothing_in_flight_is_logged_and_cleared(caplog) -> None:
         reg.release("a")  # the bug: released without its work
     assert reserved(reg) == (0, 0, 0)
     assert [r.getMessage() for r in caplog.records] == ["work left reserved with nothing in flight"]
+    assert reg.ledger_corrections == 1
 
 
 def test_a_duplicate_release_leaves_the_work_ledger_at_zero(caplog) -> None:
@@ -112,6 +116,7 @@ def test_a_duplicate_release_leaves_the_work_ledger_at_zero(caplog) -> None:
         reg.release("a", Work(100, 64))
     assert reserved(reg) == (0, 0, 0)
     assert [r.getMessage() for r in caplog.records] == ["release without a reservation"]
+    assert reg.ledger_corrections == 1
 
 
 # (start, probe results, threshold) -> (end health, transitions)

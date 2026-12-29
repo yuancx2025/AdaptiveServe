@@ -1,0 +1,106 @@
+# Two mock replicas, the gateway, a load generator, Prometheus and Grafana, on a
+# laptop without a GPU: `make observe`, then http://127.0.0.1:3000. The variables
+# (RATE, POLICY, ITL_B, ...) are what drill.py changes to break it.
+# Everything here is MOCK data. Real replicas run on the cluster (deploy/slurm).
+name: adaptiveserve
+
+# One image for four services. Only replica-a builds it: several builds of one
+# tag at the same time collide.
+x-app: &app
+  image: adaptiveserve:local
+  pull_policy: never
+
+# The numbers imitate Week 4's GPU: 0.0726 ms per uncached prompt token is 4.6 ms
+# per 64-token block, and one token takes about 20 ms.
+x-replica: &replica
+  <<: *app
+  networks: [serve, scrape]
+  healthcheck:
+    test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=1)"]
+    interval: 2s
+    retries: 15
+
+services:
+  replica-a:
+    <<: *replica
+    build: {context: ../.., dockerfile: Dockerfile}
+    command: [python, -m, mockworker, --listen, "0.0.0.0:8000", --max-running, "16", --ttft, 60ms, --itl, 20ms,
+      --cache-blocks, "${CACHE_BLOCKS_A:-3000}", --prefill-per-block, 4.6ms]
+  replica-b:
+    <<: *replica
+    command: [python, -m, mockworker, --listen, "0.0.0.0:8000", --max-running, "16", --ttft, 60ms, --itl, "${ITL_B:-20ms}",
+      --cache-blocks, "3000", --prefill-per-block, 4.6ms]
+
+  gateway:
+    <<: *app
+    command: [python, -m, gateway, --listen, "0.0.0.0:8080",
+      --worker, "replica-a=http://replica-a:8000", --worker, "replica-b=http://replica-b:8000",
+      --policy, "${POLICY:-cost-aware}", --prefix-index-bytes, "768000",
+      --cost-queue-weight, "${QUEUE_WEIGHT:-0.1}", --cost-bytes-per-token, "4"]
+    # Not on `scrape`: Docker would resolve the replicas' names to that network,
+    # and the drill that cuts it would cut their traffic too.
+    networks: [serve, view]
+    ports: ["127.0.0.1:${GATEWAY_PORT:-8080}:8080"]
+    # The gateway drains streams for up to 30 s and then waits 5 s more. Docker's
+    # default is to kill it after 10 s, which would cut them.
+    stop_grace_period: 40s
+    depends_on:
+      replica-a: {condition: service_healthy}
+      replica-b: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/readyz', timeout=1)"]
+      interval: 2s
+      retries: 15
+
+  load:
+    <<: *app
+    command: [python, deploy/compose/load.py, --url, "http://gateway:8080",
+      --rate, "${RATE:-13}", --prefixes, "${PREFIXES:-80}"]
+    networks: [serve]
+    depends_on:
+      gateway: {condition: service_healthy}
+
+  prometheus:
+    image: prom/prometheus:v3.13.5@sha256:aafa9d694e6a883c02db516d9f6e5b84e14195f49a2a6456a4cca815edda72b9
+    volumes: [./prometheus:/etc/prometheus:ro]
+    # Its own network to the replicas, so a drill can cut a replica's metrics
+    # without touching its traffic.
+    networks: [scrape, view]
+    ports: ["127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:9090/-/ready"]
+      interval: 1s
+      retries: 60
+
+  grafana:
+    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    environment:
+      # No login. It listens on this machine only, and nothing changed in the
+      # browser can be saved over the provisioned dashboard.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Editor
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/adaptiveserve.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      # Without this, Grafana replaces its bundled plugins with newer ones from the
+      # internet at every start, the Prometheus data source too.
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+    networks: [view]
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3000}:3000"]
+    depends_on: [prometheus]
+    # The dashboard itself: /api/health is fine even if provisioning failed.
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:3000/api/dashboards/uid/adaptiveserve"]
+      interval: 1s
+      retries: 60
+
+networks:
+  serve:
+  scrape:
+  view:

@@ -15,14 +15,14 @@ The gateway moved from Go to Python on Dec 6, 2026
 (docs/decisions/0004-python-gateway.md). The Go version is the tag
 `go-gateway-v0.1`.
 
-Current week: **Week 4** (gate: a `cost-aware` policy whose reserved-work
-ledger returns to zero on every request outcome; all four policies compared
-on two GPUs under open-loop arrivals on P2 and P3, with identical prompts and
-arrival times and predictions committed first; at least one control, P1 or
-P4; Week 3's cache-estimate and CPU checks still passing). The plan is
-docs/plans/week4-cost-routing.md and the checklist is in the README. Weeks
-5–8 are in the README roadmap. Don't build later-week
-features unless asked.
+Current week: **Week 6**, pulled ahead of Week 5 on Dec 23 because the cluster's
+GPUs are unreachable. Gate: `make observe` starts the whole mock stack with its
+dashboard; `/metrics` agrees exactly with the request log and `/debug/workers`;
+scraping does not disturb the streams; and faults can be named from the dashboard
+alone. The plan is docs/plans/week6-observability.md. Week 5 (admission control
+and retries, still a draft plan) comes next: `rejected`, the limit, `spill` and
+retries do not exist yet. Weeks 7 and 8 are in the README roadmap. Don't build
+later-week features unless asked.
 
 ## Commands
 
@@ -30,6 +30,11 @@ features unless asked.
 - `make lint`: ruff check everywhere + ruff format check on `gateway/ mockworker/ tests/`
 - `make smoke`: start mockworker + gateway and stream one request through them
 - `make run-mock` / `make run-gateway`: run them by hand (ports 8000 / 8080)
+- `make observe` / `make observe-check` / `make observe-down`: the Compose stack with
+  Prometheus and Grafana (needs Docker). `make observe-test` runs the dashboard's
+  queries on made-up series
+- `make dashboard`: writes the Grafana JSON from deploy/compose/grafana/dashboard.py.
+  Never edit the JSON
 - `uv sync` creates `.venv`; `uv sync --group analysis` adds numpy/pandas/matplotlib
 
 ## Verification
@@ -57,7 +62,9 @@ features unless asked.
   Proxy directly with a fake client, because only there can a test cancel the
   request task or make `send()` hang. Their upstream is still a real socket.
 - Runtime deps (`[project] dependencies`) stay minimal: uvicorn + httpx. pyzmq and
-  msgspec, for cache events, are in the `events` group (ADR 0008). Analysis
+  msgspec, for cache events, are in the `events` group (ADR 0008).
+  `prometheus-client` is a dev dependency: tests parse `/metrics` with it, the gateway
+  never imports it. Analysis
   libraries go in the `analysis` group, never in the request path. vLLM is
   installed on the cluster, not via pyproject.toml.
 
@@ -107,6 +114,13 @@ features unless asked.
   copy is kept anywhere. Same rules as the in-flight count: event loop only,
   no `await`, release never raises, each counter clamps at zero on its own.
   Every policy keeps the ledger, not only `cost-aware`.
+
+- **Metrics** (`gateway/metrics.py`, ADR 0010). The hooks run inside every request,
+  `stream_end` in the proxy's `finally`: they only count, never await and never
+  raise. Worker state is read at scrape time from `Router.snapshot()`, never kept
+  twice. Labels come from fixed lists, never from the client (no paths, request
+  IDs or prompt text). Every series exists at 0 from the start. A renamed metric
+  empties a panel without an error: `tests/unit/test_dashboard.py` catches that.
 
 - **Prefix index** (`gateway/kvindex.py`, `gateway/cacheview.py`, ADR 0006).
   Same ownership as the registry: event loop only, no `await`. The Router

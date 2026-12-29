@@ -136,11 +136,17 @@ def addresses() -> Iterator[tuple[str, str]]:
         yield f"ipc://{d}/live", f"ipc://{d}/replay"
 
 
-def server(addresses: tuple[str, str], cache_blocks: int = 100, buffer: int = 10_000) -> Server:
+def server(addresses: tuple[str, str], cache_blocks: int = 100, buffer: int = 10_000, max_running: int = 0) -> Server:
     live, replay = addresses
     return Server(
         Config(
-            ttft=0, itl=0, cache_blocks=cache_blocks, kv_events=live, kv_events_replay=replay, kv_events_buffer=buffer
+            ttft=0,
+            itl=0,
+            max_running=max_running,
+            cache_blocks=cache_blocks,
+            kv_events=live,
+            kv_events_replay=replay,
+            kv_events_buffer=buffer,
         )
     )
 
@@ -335,6 +341,29 @@ def test_a_batch_has_every_change_since_the_last_one(serve, addresses, listen) -
         assert listener.kinds()[-2:] == ["BlockStored", "BlockStored"]
         assert listener.blocks() == mock.cache.keys()
     assert listener.heard(0.3) is None
+
+
+def test_a_prompt_that_waits_for_a_slot_is_not_cached_yet(serve, addresses, listen) -> None:
+    """It is looked up, stored and reported when its request gets the slot, and never if that leaves before."""
+    mock = server(addresses, max_running=1)
+    url = serve(mock)
+    listener = listen(url)
+    before, started = mock.cache.keys(), mock.stats().started
+    with ThreadPoolExecutor(2) as pool:
+        with held(url, text("a")):
+            with held(url, text("b")):
+                assert listener.heard(0.3) is None
+            listener.apply(*listener.heard())
+            assert listener.blocks() == mock.cache.keys()
+            assert len(mock.cache.keys() - before) == 1, "the block of the request that runs"
+            waiting = [pool.submit(complete, url, text("c")) for _ in range(2)]
+            wait_for(lambda: mock.stats().started == started + 4)
+            assert listener.heard(0.3) is None
+        cached = [w.result()["prompt_tokens_details"]["cached_tokens"] for w in waiting]
+    assert sorted(cached) == [0, 64], "when the second got the slot, the first had stored the prompt"
+    listener.follow()
+    assert listener.blocks() == mock.cache.keys()
+    assert len(listener.blocks() - before) == 2
 
 
 def test_what_the_end_of_a_request_evicts_is_reported(serve, addresses, listen) -> None:

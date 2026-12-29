@@ -24,6 +24,7 @@ from gateway.cacheview import CacheView
 from gateway.health import HealthMonitor
 from gateway.kvevents import Endpoint, EventFeed, Timing
 from gateway.kvindex import BLOCK_BYTES
+from gateway.metrics import Metrics
 from gateway.observed import ObservedIndex, load_token_bytes
 from gateway.proxy import Config, Proxy, Worker
 from gateway.registry import Registry
@@ -31,6 +32,7 @@ from gateway.router import Router
 from mockworker import Config as MockConfig
 from mockworker import Server as MockServer
 from tests.conftest import running, wait_for
+from tests.unit.test_metrics import Scrape
 
 TOKENS = load_token_bytes("mockworker/tokenizer.json")
 FAST = Timing(quiet=0.15, answer=0.5, silence=0.5, retry=0.1, startup=2.0)
@@ -99,7 +101,9 @@ class Gateway:
         routing, *others = (self._view(name, up) for name in (view, *shadows))
         self.router = Router(registry, policy, routing, shadows=others)
         monitor = HealthMonitor(registry, interval=0.05, timeout=0.5)
-        self.app = build_app(Proxy(Config(), self.router), self.router, monitor, self.feed)
+        metrics = Metrics(self.router)
+        proxy = Proxy(Config(), self.router, metrics.hooks())
+        self.app = build_app(proxy, self.router, monitor, metrics, self.feed)
         self.url = ""
 
     def _view(self, name: str, up: dict[str, Engine]) -> CacheView:
@@ -155,6 +159,20 @@ def test_follows_stores_and_evictions(engines, gateway) -> None:
     wait_for(lambda: gw.holds_what(up["a"]))
     feed = gw.feed_of("a")
     assert feed["blocks"] == 12 and feed["complete"] and feed["generation"] == 0
+
+
+def test_metrics_say_what_the_routing_view_matched(engines, gateway) -> None:
+    """Here the engine reported the prompt. The gateway never sent it, so the shadow view does not know it."""
+    up = engines("a", "b")
+    up["b"].ask("abcdef")
+    gw = gateway(up, "events/in-flight", "none/lru")
+    assert post(gw.url, "abcdef").status_code == 200
+    wait_for(lambda: gw.workers()["b"]["outcomes"] == {"ok": 1})
+    assert gw.workers()["b"]["shadow"]["none/lru"]["matched_bytes"] == 0
+    got = Scrape(httpx.get(gw.url + "/metrics", trust_env=False).content)
+    assert got.by("adaptiveserve_matched_bytes_total", "worker") == {("b",): 6 * BLOCK_BYTES}
+    assert got.by("adaptiveserve_route_reasons_total", "worker", "reason") == {("b", "affinity"): 1}
+    assert got.total("adaptiveserve_ledger_corrections_total") == 0
 
 
 # --- One test per row of the listener table in docs/plans/kv-events.md
