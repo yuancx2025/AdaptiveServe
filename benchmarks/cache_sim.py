@@ -38,9 +38,9 @@ import json
 import math
 import random
 from collections import deque
-from collections.abc import Set
+from collections.abc import Callable, Set
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from statistics import mean, median
 
@@ -48,7 +48,7 @@ import httpx
 
 from benchmarks.prefix_workload import sequence
 from gateway.cacheview import CacheView
-from gateway.cost import CostModel
+from gateway.cost import CostModel, Work
 from gateway.observed import ObservedIndex
 from gateway.proxy import Outcome, RequestState, Selection, Worker
 from gateway.registry import Registry
@@ -168,6 +168,11 @@ def simulate(
     burst: int = 1,
     chat: Set[int] = frozenset(),
     restart_at: int | None = None,
+    arrival_offsets_ms: list[float] | None = None,
+    dispatch_probe: Callable[[Router, dict[str, Engine], int, float, bytes, int], Callable[[Selection], None]]
+    | None = None,
+    on_finished: Callable[[Request], None] | None = None,
+    progress_model: str = "frozen",
 ) -> dict[str, float]:
     """One run. `output` is every request's output length, or a list with one
     per prompt; it goes in the body as max_tokens, as the benchmark sends it.
@@ -178,10 +183,19 @@ def simulate(
 
     `index` is the gateway's index setting, FEED/SPECULATION as --index-shadow
     spells it; lru has the engines' real size. Open-loop requests come `burst`
-    at a time, each prompt at its own time. The prompts numbered in `chat` are
-    sent as chat messages, which the index cannot read. After `restart_at`
-    requests were sent the gateway restarts:
+    at a time, each prompt at its own time, or at `arrival_offsets_ms` if given.
+    The prompts numbered in `chat` are sent as chat messages, which the index
+    cannot read. After `restart_at` requests were sent the gateway restarts:
     what it guessed is gone, and a feed replays everything."""
+    if progress_model not in ("frozen", "early_prefill", "decode_decay", "both"):
+        raise ValueError("unknown simulation-only progress model")
+    if arrival_offsets_ms is not None and (
+        rate is None
+        or len(arrival_offsets_ms) != len(prompts)
+        or any(not math.isfinite(t) or t < 0 for t in arrival_offsets_ms)
+        or arrival_offsets_ms != sorted(arrival_offsets_ms)
+    ):
+        raise ValueError("explicit offsets require a rate and one finite, ordered nonnegative offset per prompt")
     outputs = [output] * len(prompts) if isinstance(output, int) else list(output)
     if len(outputs) != len(prompts) or min(outputs, default=1) < 1:
         raise ValueError("need one output length of at least 1 per prompt")
@@ -208,7 +222,10 @@ def simulate(
     # before open-loop clients send (4), so a pick sees those releases. It also
     # sees the cache events that have arrived by then (3).
     events: list[tuple[float, int, int, str, Request | None]] = []
-    times = [0.0] * len(prompts) if rate is None else burst_times(len(prompts), rate, seed, burst)
+    if arrival_offsets_ms is not None:
+        times = arrival_offsets_ms
+    else:
+        times = [0.0] * len(prompts) if rate is None else burst_times(len(prompts), rate, seed, burst)
     order = sorted(range(len(prompts)), key=times.__getitem__)
     pending, n = iter(enumerate(order)), 0  # the requests by number, as they are sent
     reported: dict[str, deque[list[dict]]] = {i: deque() for i in ids}
@@ -228,8 +245,11 @@ def simulate(
         path, content = "/v1/completions", {"prompt": prompt.decode()}
         if number in chat:
             path, content = "/v1/chat/completions", {"messages": [{"role": "user", "content": prompt.decode()}]}
+        observe = dispatch_probe(router, engines, number, now, prompt, out) if dispatch_probe else None
         selection = router.pick({"path": path}, json.dumps({**content, "max_tokens": out}).encode())
         assert selection is not None
+        if observe is not None:
+            observe(selection)
         request = Request(selection.worker, prompt, now, out, selection=selection, requested=out)
         push(now + CLIENT_MS, 0, selection.worker.id, request)
 
@@ -260,8 +280,31 @@ def simulate(
         elif kind == 1:
             push(now + engine.step(), 2, wid)
         else:
-            for r in engine.finish_step(now):
+            done = engine.finish_step(now)
+            if progress_model != "frozen":
+                # Simulation only: the model knows actual token progress.
+                # Adjust the same reservation carried by Selection; release()
+                # frees its remainder exactly once. Never modify production state.
+                state = next(s for s in registry.states if s.worker.id == wid)
+                for r in engine.running:
+                    assert r.selection is not None and r.selection.work is not None
+                    old = r.selection.work
+                    prefill = (
+                        0
+                        if r.first_token is not None and progress_model in ("early_prefill", "both")
+                        else old.prefill_tokens
+                    )
+                    decode = r.output if progress_model in ("decode_decay", "both") else old.decode_tokens
+                    if (prefill, decode) != (old.prefill_tokens, old.decode_tokens):
+                        assert 0 <= prefill <= old.prefill_tokens and 0 <= decode <= old.decode_tokens
+                        state.reserved_prefill_tokens -= old.prefill_tokens - prefill
+                        state.reserved_decode_tokens -= old.decode_tokens - decode
+                        assert state.reserved_prefill_tokens >= 0 and state.reserved_decode_tokens >= 0
+                        r.selection = replace(r.selection, work=Work(prefill, decode))
+            for r in done:
                 finished.append(r)
+                if on_finished is not None:
+                    on_finished(r)
                 rs = RequestState("", "POST", "", 0, worker=r.worker, outcome=Outcome.OK, selection=r.selection)
                 router.release(rs)
                 router.record(rs)

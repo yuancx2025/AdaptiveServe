@@ -1,0 +1,5 @@
+label,entry_episodes,traffic_bearing,episodes_ge5_requests,entry_requests,entry_opportunities,entry_conflicts,entry_diversions,entry_joint_conflict_diversion,episodes_with_conflict,episodes_with_diversion,conflicts_per_introduction,conflicts_per_traffic_bearing
+least-request,120,40,9,249,28,18,17,14,14,17,0.15,0.45
+affinity-only,120,40,9,249,219,124,0,0,12,0,1.0333333333333334,3.1
+prefix-aware,120,40,9,249,114,63,3,3,16,3,0.525,1.575
+cost-aware,120,40,9,249,175,111,3,3,19,3,0.925,2.775

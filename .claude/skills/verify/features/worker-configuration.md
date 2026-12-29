@@ -14,6 +14,9 @@ Both static and routed gateway startup validate the worker ID and upstream URL. 
 
 Run `python -m gateway` with `--upstream` and `--worker-id`, or with repeatable `--worker` flags.
 
+
+- Benchmark diagnostics require exactly two configured workers and an index (`--prefix-index-bytes` or `--index-speculation`); the default is disabled. Verify invalid one-worker or unindexed two-worker invocations exit with argparse status 2.
+
 ## Driving it with verify.sh + curl
 
 Preconditions: Use the same Python as the harness. Invalid arguments should exit before a server binds, so a mockworker is only needed for the valid cases.

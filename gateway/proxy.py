@@ -26,7 +26,7 @@ import logging
 import secrets
 import time
 from collections.abc import Awaitable, Callable, MutableMapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, Protocol
@@ -51,6 +51,24 @@ class Worker:
 
 
 @dataclass(frozen=True)
+class RouteCandidateEvidence:
+    worker: str
+    matched_bytes: int
+    in_flight: int
+    prefill_tokens: int
+    decode_tokens: int
+    queue: float
+
+
+@dataclass(frozen=True)
+class RouteEvidence:
+    candidates: tuple[RouteCandidateEvidence, ...]
+    affinity_only: str
+    gap8: str
+    least_request: str
+
+
+@dataclass(frozen=True)
 class Selection:
     """The worker a Picker chose and what it knew when choosing. All but the
     worker, the prompt and the generation go to the request log."""
@@ -69,6 +87,7 @@ class Selection:
     # Set by a picker with shadow views: for each, what it said the worker had
     # of the prompt, and which worker the policy would have chosen with it.
     shadow: dict[str, dict[str, Any]] | None = None
+    route_evidence: RouteEvidence | None = None  # opt-in, two-replica benchmark
     # Set by a picker with a prefix index, which gets it back on release.
     # Never log it: its block keys are derived from the prompt's text. The
     # text itself is left out: the request body already has it.
@@ -507,6 +526,8 @@ class Proxy:
             if (work := rs.selection.work) is not None:
                 fields["est_prefill_tokens"] = work.prefill_tokens
                 fields["est_decode_tokens"] = work.decode_tokens
+            if rs.selection.route_evidence is not None:
+                fields["route_evidence"] = asdict(rs.selection.route_evidence)
             if (score := rs.selection.score) is not None:
                 fields["cost_queue"] = round(score.queue, 3)
                 fields["cost_prefill"] = round(score.prefill, 3)

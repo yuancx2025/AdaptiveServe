@@ -295,6 +295,11 @@ def main() -> None:
         metavar="N",
         help="work estimate (every policy): output tokens assumed when a request has no max_tokens",
     )
+    ap.add_argument(
+        "--benchmark-route-diagnostics",
+        action="store_true",
+        help="attach same-state two-replica shadow decisions to existing per-request log records",
+    )
     duration = {"type": parse_duration}
     ap.add_argument("--health-interval", **duration, default=2.0, help="pause after a health probe round")
     ap.add_argument("--health-timeout", **duration, default=1.0, help="deadline for one health probe")
@@ -320,6 +325,8 @@ def main() -> None:
     except ValueError as e:
         ap.error(str(e))
 
+    if args.benchmark_route_diagnostics and (len(args.worker) != 2 or index is None):
+        ap.error("benchmark route diagnostics require exactly two indexed workers")
     router: Router | None = None
     monitor: HealthMonitor | None = None
     picker: Picker
@@ -334,7 +341,15 @@ def main() -> None:
                 bytes_per_token=args.cost_bytes_per_token,
                 default_output_tokens=args.cost_default_output_tokens,
             )
-            router = Router(registry, args.policy, index, affinity, cost, shadows)
+            router = Router(
+                registry,
+                args.policy,
+                index,
+                affinity,
+                cost,
+                shadows,
+                benchmark_diagnostics=args.benchmark_route_diagnostics,
+            )
         except ValueError as e:
             ap.error(str(e))
         monitor = HealthMonitor(registry, interval=args.health_interval, timeout=args.health_timeout)
@@ -343,6 +358,8 @@ def main() -> None:
         if args.prefix_index_bytes:
             routing["prefix_index_bytes"] = args.prefix_index_bytes
         routing.update(router.config())
+        if args.benchmark_route_diagnostics:
+            routing["benchmark_route_diagnostics"] = True
     else:
         upstream = args.upstream or httpx.URL(DEFAULT_UPSTREAM)
         picker = StaticPicker(Worker(args.worker_id, upstream))

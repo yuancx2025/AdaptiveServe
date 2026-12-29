@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import random
+from collections import OrderedDict
 
 import pytest
 
@@ -160,3 +163,60 @@ def test_without_an_index_the_prompt_is_measured_but_not_hashed() -> None:
     body = json.dumps({"prompt": "x" * 5 * BLOCK_BYTES, "max_tokens": 7}).encode()
     assert read_prompt("/v1/completions", body, index=False) == Prompt(5 * BLOCK_BYTES, (), 7)
     assert len(read_prompt("/v1/completions", body).blocks) == 5
+
+
+@pytest.mark.parametrize("size", [0, 1, 255, 256, 257, 32768, MAX_INDEXED_BYTES, MAX_INDEXED_BYTES + 257])
+@pytest.mark.parametrize("text_unit", ["a", "é", "😀", "\ud800"])
+def test_hash_chain_is_bitwise_identical_to_original(size: int, text_unit: str) -> None:
+    text = text_unit * (size // len(text_unit.encode("utf-8", "surrogatepass")))
+    text += "x" * (size - len(text.encode("utf-8", "surrogatepass")))
+    raw = text.encode("utf-8", "surrogatepass")
+    previous, keys = b"", []
+    for end in range(BLOCK_BYTES, min(len(raw), MAX_INDEXED_BYTES) + 1, BLOCK_BYTES):
+        previous = hashlib.blake2b(previous + raw[end - BLOCK_BYTES : end], digest_size=16).digest()
+        keys.append(previous)
+    body = json.dumps({"prompt": text, "max_tokens": 64}, ensure_ascii=True).encode()
+    assert len(body) <= MAX_BODY_BYTES
+    assert read(body) == Prompt(size, tuple(keys), 64)
+
+
+@pytest.mark.parametrize("capacity", [1, 5, 40, 130])
+def test_lru_order_and_accounting_match_original_for_every_operation(capacity: int) -> None:
+    rng = random.Random(4021)
+    ix = index(capacity)
+    reference = {w: OrderedDict() for w in "ab"}
+    epochs = dict.fromkeys("ab", 0)
+    totals = {w: [0, 0] for w in "ab"}
+    pool = [prompt(s) for s in ("a" * 128, "a" * 120 + "b" * 8, "abc", "abcd", "ax", "xyz", "")]
+    # Exercise duplicate keys and non-contiguous membership too; callers of
+    # record() may supply a stale match estimate. No optimization may change
+    # the original insertion/move order even for this direct API use.
+    pool.append(Prompt(1024, (b"a", b"b", b"a", b"c")))
+    for i in range(500):
+        w = rng.choice("ab")
+        p = rng.choice(pool)
+        if i % 39 == 0:
+            epochs[w] += 1
+            reference[w].clear()
+        expected = 0
+        for key in p.blocks:
+            if key not in reference[w]:
+                break
+            expected += BLOCK_BYTES
+        assert ix.match(w, epochs[w], p) == expected
+        estimate = expected if i % 11 else len(p.blocks) * BLOCK_BYTES
+        ix.record(w, p, estimate)
+        totals[w][0] += p.size
+        totals[w][1] += estimate
+        for key in reversed(p.blocks):
+            reference[w][key] = None
+            reference[w].move_to_end(key)
+        while len(reference[w]) > capacity:
+            reference[w].popitem(last=False)
+        for worker in "ab":
+            assert tuple(ix._assumed._workers[worker].blocks) == tuple(reference[worker])
+            assert ix.snapshot(worker) == {
+                "prompt_bytes": totals[worker][0],
+                "matched_bytes": totals[worker][1],
+                "indexed_blocks": len(reference[worker]),
+            }

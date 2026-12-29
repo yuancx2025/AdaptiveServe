@@ -72,7 +72,7 @@ class CacheView:
         self._prompt_bytes[worker_id] += prompt.size
         self._matched_bytes[worker_id] += matched_bytes
         if self._assumes(prompt):
-            self._assumed.record(worker_id, prompt)
+            self._assumed.record(worker_id, prompt, matched_bytes)
 
     def _assumes(self, prompt: Prompt) -> bool:
         """With a feed, a prompt that its text does not identify says nothing

@@ -13,6 +13,7 @@ A gateway started with `--policy prefix-aware --prefix-index-bytes N` sends a `/
 - `predicted-vs-counted` shows the same cached share in `/debug/workers` and in the mock worker's counters for the 10,000-byte shared prefix plus distinct four-byte suffix used in the recipe below (multiples of four alone are insufficient: the mock excludes a final prompt token from cache hits).
 - `speculation-setting` changes how long a prompt is assumed to be cached. With `--index-speculation in-flight`, a prefix is followed only while a request with it runs, and `indexed_blocks` returns to 0. With `none` it is never followed.
 - `hash-affinity` sends requests sharing an eligible prefix to the same healthy worker even as its in-flight count grows.
+- `hash-and-lru-equivalence` is covered by the bitwise reference-hash and per-operation LRU tests in `tests/unit/test_kvindex.py` and the paired CPU comparison in `scripts/week4_kvindex_compare.py`. These prove the optimized path preserves keys, cache order, match accounting, route choices and reservations; timing here is diagnostic, not the live HTTP latency gate.
 
 ## How to get to it (user POV)
 

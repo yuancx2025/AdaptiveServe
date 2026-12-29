@@ -1,0 +1,9 @@
+{
+  "cells": 52,
+  "requests": 83200,
+  "p95_goodput_match": true,
+  "max_reference_send_delta_ms": 3.0559832230210304,
+  "max_all_pair_send_delta_ms": 3.0559832230210304,
+  "tolerance": 1e-06,
+  "post_hoc": true
+}
