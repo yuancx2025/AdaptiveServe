@@ -76,22 +76,18 @@ COLUMNS = ("goodput_after", "good_share_after", "rejected", "p95_ttft_after", "g
            "spill")  # fmt: skip
 
 
-def rows(seeds: int, limits: tuple[int, ...] = (0, LIMIT)) -> list[dict[str, object]]:
-    out = []
-    for cell in CELLS:
-        for limit in limits:
-            runs = [run(cell, limit, seed) for seed in range(1, seeds + 1)]
-            row: dict[str, object] = {
-                "workload": cell.workload,
-                "rate": cell.rate,
-                "limit": limit or "off",
-                "requests": cell.requests,
-                "seeds": seeds,
-            }
-            row |= {c: round(mean(r[c] for r in runs), 4) for c in COLUMNS}
-            row["goodput_after_min"] = round(min(r["goodput_after"] for r in runs), 4)
-            row["goodput_after_max"] = round(max(r["goodput_after"] for r in runs), 4)
-            out.append(row)
+def row(cell: Cell, limit: int, seeds: int) -> dict[str, object]:
+    runs = [run(cell, limit, seed) for seed in range(1, seeds + 1)]
+    out: dict[str, object] = {
+        "workload": cell.workload,
+        "rate": cell.rate,
+        "limit": limit or "off",
+        "requests": cell.requests,
+        "seeds": seeds,
+    }
+    out |= {c: round(mean(r[c] for r in runs), 4) for c in COLUMNS}
+    out["goodput_after_min"] = round(min(r["goodput_after"] for r in runs), 4)
+    out["goodput_after_max"] = round(max(r["goodput_after"] for r in runs), 4)
     return out
 
 
@@ -101,7 +97,7 @@ def main() -> None:
     ap.add_argument("--limits", type=int, nargs="+", default=[0, LIMIT], help="0 = no limit")
     ap.add_argument("--csv", type=Path, help="also write the table here")
     args = ap.parse_args()
-    table = rows(args.seeds, tuple(args.limits))
+    table = [row(cell, limit, args.seeds) for cell in CELLS for limit in args.limits]
     print(f"SIMULATED, mean of {args.seeds} seeds. After = requests sent {WARMUP_S} s or more after the first.")
     print(
         f"{'':16}{'goodput after (range)':>28}{'rejected':>10}{'p95 TTFT after':>16}"

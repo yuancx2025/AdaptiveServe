@@ -222,18 +222,24 @@ two requests could take the last slot.
 
 ## W5-4: Predictions and the Week 5 job
 
-- [ ] `cache_sim.simulate` takes the limit, through the real `gateway.admission`. Without
+- [x] `cache_sim.simulate` takes the limit, through the real `gateway.admission`. Without
       one, its output does not change.
-- [ ] **Commit the predictions** before GPU-8, labeled SIMULATED, for the five cells
-      below. The same commit fixes the window: requests sent **after the first 30 s** are
-      the primary result, and the full run is shown beside them.
-- [ ] `deploy/slurm/week5-admission.sbatch`, from `week4-cost.sbatch`: `LIMITS="off on"`
+- [x] **Commit the predictions** before GPU-8, labeled SIMULATED, for the loads below,
+      with and without the limit
+      ([design and predictions](../reports/05-preregistered-predictions.md)). The same
+      commit fixes the window: requests sent **after the first 30 s** are the primary
+      result, and the full run is shown beside them.
+- [x] **P2 runs at 24 req/s, not 20** (changed December 29, before any run). Two replicas
+      serve about 20. At exactly that rate the arm without a limit does well or badly by
+      luck: 15.4 to 19.4 in goodput over six simulated seeds, once better than with the
+      limit. At 24, all six pairs agree.
+- [x] `deploy/slurm/week5-admission.sbatch`, from `week4-cost.sbatch`: `LIMITS="off on"`
       replaces `POLICIES`. 120 s per P2 run and 150 s per P4 run. Keep P4 under about 270 s:
       beyond that, runs without a limit would start to hit the 60 s idle timer.
-- [ ] `summarize.py`: a run marked `allow_rejected` passes when completed + rejected equals
-      the plan and the client's count of `429` equals the gateway's. Fails if a replica went
+- [x] `summarize.py`: a run whose plan declares `max_in_flight` passes when completed +
+      rejected equals the plan and the client's count of `429` equals the gateway's. Fails if a replica went
       over the limit.
-- [ ] `sanitize.py`: keep only the last line of each entry in `errors`. For a broken
+- [x] `sanitize.py`: keep only the last line of each entry in `errors`. For a broken
       connection, vLLM's client stores a whole traceback there, with cluster paths.
 - [ ] **Unit:** fixtures for both scripts. **Live:** a dry run with stubbed GPU tools and
       two mocks.
@@ -241,8 +247,8 @@ two requests could take the last slot.
 | Condition | Expected |
 | --- | --- |
 | P2 at 13, below capacity | No difference after the warm-up |
-| P2 at 20, about capacity | Higher goodput with the limit, slightly lower throughput |
-| P4 at 6, above capacity | The largest gain. About 1 request in 5 rejected |
+| P2 at 24, above capacity | About 21 with the limit and 0 without, at a lower throughput |
+| P4 at 6, above capacity, large requests | About 4 with the limit. Without it the simulator says 0, which is probably too pessimistic. About 1 request in 5 rejected |
 
 ## GPU-7: Bring-up and two kill drills
 
@@ -258,7 +264,7 @@ two requests could take the last slot.
 
 | Stage | Runs |
 | --- | ---: |
-| P2 at 20 req/s, on/off × 3 rounds | 6 |
+| P2 at 24 req/s, on/off × 3 rounds | 6 |
 | P4 at 6 req/s, on/off × 3 rounds | 6 |
 | P2 at 13 req/s, on/off × 1 round | 2 |
 

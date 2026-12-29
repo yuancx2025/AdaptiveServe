@@ -88,8 +88,8 @@ predictions committed first).** No improvement is required.
 - [x] A refused connection takes a worker out at once ([0005](docs/decisions/0005-routing-state.md))
 - [x] One retry on the other worker, never after the status line ([0003](docs/decisions/0003-streaming-timeouts.md))
 - [x] `--max-in-flight`: a request that does not fit gets a `429` and reserves nothing ([0009](docs/decisions/0009-admission-control.md))
-- [ ] Simulator with the limit; predictions committed
-- [ ] Week 5 Slurm job; rejections in `summarize.py`
+- [x] Simulator with the limit; [predictions committed](docs/reports/05-preregistered-predictions.md) before any GPU run
+- [x] Week 5 Slurm job (`deploy/slurm/week5-admission.sbatch`); rejections in `summarize.py`
 - [ ] Two kill drills on real vLLM
 - [ ] Limit on and off on two GPUs, Report 05
 - [ ] Rejections, the limit and retries on the dashboard
