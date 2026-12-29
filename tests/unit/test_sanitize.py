@@ -44,6 +44,25 @@ def test_sanitize_leaves_the_prometheus_recording_out(tmp_path) -> None:
     assert [p.name for p in saved.rglob("*")] == ["events.csv"]
 
 
+def test_sanitize_keeps_only_the_last_line_of_an_error(tmp_path) -> None:
+    """vLLM's client saves the traceback of a broken connection, with every path in it."""
+    traceback = (
+        'Traceback (most recent call last):\n  File "/opt/cluster/envs/vllm/lib/python3.12/site-packages/vllm/x.py", '
+        "line 7, in f\n    raise e\naiohttp.client_exceptions.ClientPayloadError: Response payload is not completed\n"
+    )
+    run = tmp_path / "session"
+    (run / "results").mkdir(parents=True)
+    errors = ["", "Too Many Requests", traceback]
+    (run / "results" / "cell.json").write_text(json.dumps({"completed": 1, "errors": errors}))
+    text = (sanitize(run, tmp_path / "public") / "results" / "cell.json").read_text()
+    assert json.loads(text)["errors"] == [
+        "",
+        "Too Many Requests",
+        "aiohttp.client_exceptions.ClientPayloadError: Response payload is not completed",
+    ]
+    assert "/opt/cluster" not in text
+
+
 def test_sanitize_keeps_every_manifest_param_the_jobs_write(tmp_path) -> None:
     # sanitize.py drops keys that can hold prompt text, such as "prompts". A
     # job parameter with one of those names would vanish from the manifest.
