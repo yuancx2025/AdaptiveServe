@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 from collections import Counter
 
 import httpx
@@ -9,7 +10,7 @@ import pytest
 
 from gateway.cost import CostModel, Work
 from gateway.kvindex import BLOCK_BYTES, PrefixIndex, Prompt, read_prompt
-from gateway.proxy import Outcome, RequestState, Selection, Worker
+from gateway.proxy import Outcome, Rejected, RequestState, Selection, Worker
 from gateway.registry import Registry, WorkerState
 from gateway.router import NEEDS_INDEX, POLICIES, Affinity, Candidate, Router, cost_aware
 
@@ -31,11 +32,12 @@ def fleet(
     up: tuple[str, ...] | None = None,
     affinity: Affinity | None = None,
     cost: CostModel | None = None,
+    limit: int = 0,
 ) -> Router:
     reg = Registry([Worker(i, httpx.URL(f"http://127.0.0.1:{8000 + n}")) for n, i in enumerate(ids)])
     for i in ids if up is None else up:
         reg.record_probe(i, True, "test")
-    return Router(reg, policy, PrefixIndex(ids, 1000 * BLOCK_BYTES), affinity, cost)
+    return Router(reg, policy, PrefixIndex(ids, 1000 * BLOCK_BYTES), affinity, cost, max_in_flight=limit)
 
 
 def body(blocks: str) -> bytes:
@@ -45,13 +47,21 @@ def body(blocks: str) -> bytes:
 
 def pick(router: Router, blocks: str) -> Selection:
     selection = router.pick(SCOPE, body(blocks))
-    assert selection is not None
+    assert isinstance(selection, Selection)
     return selection
 
 
 def pick_id(router: Router) -> str | None:
     selection = router.pick(SCOPE, b"")
     return selection.worker.id if selection else None
+
+
+def cache(router: Router, worker: str, blocks: str) -> None:
+    """Makes the index believe that the worker has this prompt."""
+    [state] = [s for s in router.registry.states if s.worker.id == worker]
+    prompt = read_prompt(SCOPE["path"], body(blocks))
+    router.index.match(worker, state.transitions, prompt)  # its first look at a worker drops what it had
+    router.index.record(worker, prompt, 0)
 
 
 def finish(router: Router, selection: Selection) -> None:
@@ -160,13 +170,99 @@ def test_policy_that_raises_reserves_nothing() -> None:
 def test_a_retry_goes_to_another_worker_whatever_the_policy_prefers(policy: str) -> None:
     """a has the prefix and is idle, so every policy that looks would choose it."""
     r = fleet(policy, "a", "b", "c", up=("a", "b"))
-    r.index.record("a", read_prompt("/v1/completions", body("pppp")), 0)
+    cache(r, "a", "pppp")
     first = r.pick(SCOPE, body("pppp"), exclude=("a",))
-    assert first is not None and (first.worker.id, first.route_reason) == ("b", "retry")
+    assert isinstance(first, Selection) and (first.worker.id, first.route_reason) == ("b", "retry")
+    assert first.prefix_matched_bytes == 0
     assert [s.in_flight for s in r.registry.states] == [0, 1, 0]
     assert r.snapshot()["workers"][1]["prefix"]["reasons"] == {"retry": 1}
     assert r.pick(SCOPE, body("pppp"), exclude=("a", "b")) is None, "c is down, and nothing may be reserved"
     assert [s.in_flight for s in r.registry.states] == [0, 1, 0]
+
+
+def everything(r: Router) -> tuple:
+    """All the routing state that a request could change, except the count of rejections."""
+    index = {i: (list(w.blocks), w.prompt_bytes, w.matched_bytes) for i, w in r.index._workers.items()}
+    return [{**w} for w in r.snapshot()["workers"]], index, r._last
+
+
+def test_a_full_choice_spills_only_to_a_quiet_worker() -> None:
+    """Everyone wants p, which is cached on a. With a limit of 4, "quiet" is 0 or 1 in flight."""
+    r = fleet("prefix-aware", "a", "b", affinity=Affinity(load_gap=100), limit=4)
+    cache(r, "a", "pppppp")
+    for _ in range(4):
+        selection = pick(r, "pppppp")
+        assert (selection.worker.id, selection.route_reason) == ("a", "affinity")
+    b = r.registry.states[1]
+    b.in_flight = 2
+    before = everything(r)
+    assert r.pick(SCOPE, body("pppppp")) == Rejected(), "b has room, but is too busy to compute the prefix again"
+    assert everything(r) == before, "a rejection must leave no trace but its count"
+    b.in_flight = 1
+    selection = pick(r, "pppppp")
+    assert (selection.worker.id, selection.route_reason, selection.prefix_matched_bytes) == ("b", "spill", 0)
+    assert r.snapshot()["admission"] == {"max_in_flight": 4, "rejected": 1}
+    assert r.snapshot()["workers"][1]["prefix"]["reasons"] == {"spill": 1}
+
+
+def test_when_every_worker_is_full_the_prompt_is_not_even_read(monkeypatch) -> None:
+    r = fleet("cost-aware", "a", "b", "c", up=("a", "b"), limit=1)
+    assert {pick(r, "p").worker.id for _ in range(2)} == {"a", "b"}
+    before = everything(r)
+    monkeypatch.setattr("gateway.router.read_prompt", None)
+    assert r.pick(SCOPE, body("q")) == Rejected()
+    assert everything(r) == before
+
+
+def test_no_worker_up_is_not_a_rejection() -> None:
+    r = fleet("round-robin", "a", up=(), limit=1)
+    assert r.pick(SCOPE, b"") is None
+    assert r.rejected == 0
+
+
+def test_a_retry_obeys_the_limit_and_stays_a_retry() -> None:
+    r = fleet("cost-aware", "a", "b", limit=2)
+    b = r.registry.states[1]
+    b.in_flight = 1
+    selection = r.pick(SCOPE, body("p"), exclude=("a",))
+    assert isinstance(selection, Selection) and (selection.worker.id, selection.route_reason) == ("b", "retry")
+    assert r.pick(SCOPE, body("p"), exclude=("a",)) == Rejected(), "a is idle, but it is the one that failed"
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_no_worker_ever_passes_its_limit(policy: str) -> None:
+    """Random arrivals and endings, with a worker that comes and goes. Nothing
+    is rejected while a worker is quiet, whatever the policy prefers."""
+    rng = random.Random(policy)
+    limit = 5
+    r = fleet(policy, "a", "b", "c", limit=limit, cost=CostModel(queue_weight=0))  # so cost-aware ignores load
+    held: list[Selection] = []
+    outcomes: Counter[str] = Counter()
+    for step in range(3000):
+        if step % 100 == 0:
+            r.registry.record_probe("c", True, "test")
+        elif step % 100 == 70:
+            r.registry.record_refused("c")
+        if held and rng.random() < 0.45:
+            finish(r, held.pop(rng.randrange(len(held))))
+            continue
+        up = [s.in_flight for s in r.registry.states if s.health == "up"]
+        got = r.pick(SCOPE, body(rng.choice(["pppp", "pppp", "qqqq", "rr"])))
+        if isinstance(got, Selection):
+            held.append(got)
+            outcomes[str(got.route_reason)] += 1
+        else:
+            assert got == Rejected() and all(2 * n >= limit for n in up), up
+            outcomes["rejected"] += 1
+        assert all(s.in_flight <= limit for s in r.registry.states)
+    assert outcomes["rejected"] == r.rejected > 0
+    if policy not in ("round-robin", "least-request"):
+        assert outcomes["spill"] > 0
+    for selection in held:
+        finish(r, selection)
+    assert [(s.in_flight, s.reserved_prefill_tokens, s.reserved_decode_tokens) for s in r.registry.states] == [
+        (0, 0, 0)
+    ] * 3
 
 
 def test_an_attempt_can_end_differently_from_its_request() -> None:

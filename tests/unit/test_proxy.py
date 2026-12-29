@@ -446,7 +446,8 @@ class Case:
     picked: bool  # a worker was chosen, so a slot was reserved and must be released once
     status: int  # status line the client got
     # "mock"; "down" (health says up, nothing listens); "unhealthy" (the only
-    # worker is down, so the router has none); "broken_picker" (policy raises);
+    # worker is down, so the router has none); "full" (it is at its limit, with
+    # one other request); "broken_picker" (policy raises);
     # or the HTTP status that the worker answers with
     upstream: str | int = "mock"
     cfg: dict[str, Any] = field(default_factory=dict)
@@ -468,6 +469,7 @@ LIFECYCLE_CASES = [
     Case("body_too_large", Outcome.BAD_REQUEST, False, 413, cfg={"max_body_bytes": 10}),
     Case("body_too_slow", Outcome.BAD_REQUEST, False, 408, cfg={"body_timeout": 0.2}, no_body=True),
     Case("no_worker", Outcome.NO_WORKER, False, 503, upstream="unhealthy"),
+    Case("worker_full", Outcome.REJECTED, False, 429, upstream="full"),
     Case("picker_raises", Outcome.INTERNAL_ERROR, False, 503, upstream="broken_picker"),
     Case("upstream_down", Outcome.UPSTREAM_ERROR, True, 502, upstream="down"),
     Case("completed_without_a_body", Outcome.OK, True, 200, upstream=200),
@@ -518,7 +520,9 @@ def test_request_lifecycle(serve, case: Case) -> None:
         url = serve(MockServer(MockConfig(ttft=0.02, itl=0.02)), lifespan="off")
     registry = Registry([Worker("w0", httpx.URL(url))])
     registry.record_probe("w0", case.upstream != "unhealthy", "test")
-    router = Router(registry, "least-request")
+    others = int(case.upstream == "full")  # requests in flight that are not this one
+    router = Router(registry, "least-request", max_in_flight=others)
+    registry.states[0].in_flight = others
     if case.upstream == "broken_picker":
 
         def broken(candidates, body):
@@ -568,11 +572,11 @@ def test_request_lifecycle(serve, case: Case) -> None:
         assert got.ended_when_closed == 1, "aclose() returned before the cancelled request ended"
     # A client may send its next request as soon as it sees the end of this
     # one, so the slot must be free by then or the next pick counts it twice.
-    assert got.in_flight_at_end in (None, 0), "the client saw the end while its slot was still held"
+    assert got.in_flight_at_end in (None, others), "the client saw the end while its slot was still held"
     assert got.reserved_work_at_end in (None, 0), "the client saw the end while its work was still reserved"
     assert releases == int(case.picked), f"released {releases} times"
     w0 = registry.states[0]
-    assert w0.in_flight == 0, "reservation leaked"
+    assert w0.in_flight == others, "reservation leaked"
     if case.picked:
         assert rs.selection is not None and rs.selection.work == Work(250, case.max_tokens), rs.selection
     assert (w0.reserved_prefill_tokens, w0.reserved_decode_tokens) == (0, 0), "reserved work leaked"
@@ -586,7 +590,7 @@ def test_request_lifecycle(serve, case: Case) -> None:
     )
     assert exported.by("adaptiveserve_streams_cut_total", "outcome") == ({(outcome,): 1} if cut else {})
     assert exported.total("adaptiveserve_ttfb_seconds_count") == int(ok)
-    assert exported.total("adaptiveserve_worker_in_flight") == 0
+    assert exported.total("adaptiveserve_worker_in_flight") == others
     assert not metrics._open, "a finished request is still in the open list, which would grow forever"
 
 
@@ -642,7 +646,7 @@ def dies_before_headers() -> Iterator[str]:
 class RetryCase:
     id: str
     a: Any  # the first worker: "refuses", "resets", an ASGI app, or an HTTP status
-    b: Any  # the second one, or "down": its health checks failed
+    b: Any  # the second one, or "down" (its health checks failed) or "full" (at its limit)
     outcome: Outcome
     status: int | None  # None: the client left before it got one
     on_a: str  # the outcome counted on each worker, "" for none
@@ -695,6 +699,7 @@ RETRY_CASES = [
         "policy_breaks_after_a_503", Worker503(), 200, Outcome.INTERNAL_ERROR, 503, "upstream_5xx", "",
         second_pick_raises=True,
     ),
+    RetryCase("second_is_full", "resets", "full", Outcome.REJECTED, 429, "upstream_error", ""),
     # Not retried: there is nowhere to go, or it is turned off.
     RetryCase("refused_and_alone", "refuses", "down", Outcome.UPSTREAM_ERROR, 502, "upstream_error", "",
               a_health="down"),
@@ -722,7 +727,7 @@ def test_retry_lifecycle(serve, caplog, case: RetryCase) -> None:
         def upstream(spec: Any) -> str:
             if spec == "resets":
                 return stack.enter_context(dies_before_headers())
-            if spec in ("refuses", "down"):
+            if spec in ("refuses", "down", "full"):
                 return f"http://127.0.0.{1 + next(unused)}:1"  # nothing listens on port 1
             if isinstance(spec, int):
                 return serve(answers(spec), lifespan="off")
@@ -732,7 +737,9 @@ def test_retry_lifecycle(serve, caplog, case: RetryCase) -> None:
         registry = Registry([Worker("a", httpx.URL(upstream(case.a))), Worker("b", httpx.URL(upstream(case.b)))])
         registry.record_probe("a", True, "test")
         registry.record_probe("b", case.b != "down", "test")
-        router = Router(registry, "round-robin")
+        others = int(case.b == "full")  # requests in flight on b that are not this one
+        router = Router(registry, "round-robin", max_in_flight=others)
+        registry.states[1].in_flight = others
         held: list[tuple[int, int]] = []  # slots on a and b right after each pick
         pick = router.pick
 
@@ -774,21 +781,23 @@ def test_retry_lifecycle(serve, caplog, case: RetryCase) -> None:
     a, b = registry.states
     assert (a.outcomes, b.outcomes) == ({case.on_a: 1}, {case.on_b: 1} if case.on_b else {})
     assert a.health == case.a_health, "only a refusal says that the worker is gone"
+    b.in_flight -= others
     assert [(s.in_flight, s.reserved_prefill_tokens, s.reserved_decode_tokens) for s in (a, b)] == [(0, 0, 0)] * 2
-    assert got.in_flight_at_end in (None, 0) and got.reserved_work_at_end in (None, 0)
+    assert got.in_flight_at_end in (None, others) and got.reserved_work_at_end in (None, 0)
     assert got.pending_tasks == [] and got.open_upstream_responses == 0
 
     attempts = 2 if case.on_b else 1
     assert rs.attempts == got.picked == len(held) == attempts
     # The second slot is taken before the first is given back, never twice on one worker.
-    assert held == [(1, 1), (0, 1)][:attempts] if attempts == 2 else held == [(1, 0)]
+    assert held == ([(1, 1), (0, 1)] if attempts == 2 else [(1, others)])
     if "request_timeout" in case.cfg:
         assert took < 0.6, "the second attempt got a cap of its own"
 
     [log] = [r.fields for r in caplog.records if r.getMessage() == "request finished"]
-    retried = attempts == 2 or case.second_pick_raises
+    nowhere = case.second_pick_raises or case.b == "full"  # there is a second worker, but it did not get the request
+    retried = attempts == 2 or nowhere
     assert log["attempts"] == attempts and log.get("first_worker") == ("a" if retried else None)
-    assert log.get("worker") == (None if case.second_pick_raises else "b" if attempts == 2 else "a")
+    assert log.get("worker") == (None if nowhere else "b" if attempts == 2 else "a")
     exported = scrape(metrics)
     assert exported.by("adaptiveserve_requests_total", "outcome") == {(str(case.outcome),): 1}
     assert exported.by("adaptiveserve_attempts_total", "worker", "outcome") == {

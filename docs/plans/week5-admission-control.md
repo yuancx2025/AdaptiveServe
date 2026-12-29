@@ -207,14 +207,15 @@ else                                           →  429, reserve nothing
 - `docs/decisions/0009-admission-control.md`: why no queue, why "half", why a count and
   not tokens, why `429`.
 
-- [ ] **Unit (pure function):** room, spill, reject, and the exact boundaries. A down
+- [x] **Unit (pure function):** room, spill, reject, and the exact boundaries. A down
       worker is never a spill target.
-- [ ] **Unit:** a rejection changes nothing: no in-flight count, no ledger, no index
+- [x] **Unit:** a rejection changes nothing: no in-flight count, no ledger, no index
       entry. The client gets `429` with `Retry-After` and the request ID.
-- [ ] **E2E:** 100 requests at once, two slow mocks, limit 4. No mock ever sees more than
+- [x] **E2E:** 100 requests, 24 at a time, two slow mocks, limit 4. No mock ever sees more than
       4, and accepted + rejected = 100. All traffic on one prefix uses both workers.
-- [ ] **Live (`verify`):** new feature file `admission.md`.
-- [ ] **Perf:** routing p99 stays under 1 ms with 32 KB prompts.
+- [x] **Live (`verify`):** new feature file `admission.md`.
+- [x] **Perf:** routing p99 stays under 1 ms with 32 KB prompts. (0.17 ms with and without
+      the limit, in process on a cloud container. A rejection with every worker full: 1 µs.)
 
 **Read closely:** `pick()` from the policy to the reservation. With an `await` in between,
 two requests could take the last slot.

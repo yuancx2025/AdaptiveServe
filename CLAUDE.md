@@ -127,6 +127,13 @@ the README roadmap. Don't build later-week features unless asked.
   IDs or prompt text). Every series exists at 0 from the start. A renamed metric
   empties a panel without an error: `tests/unit/test_dashboard.py` catches that.
 
+- **Admission limit** (`gateway/admission.py`, ADR 0009), off by default. The check
+  and the reservation are one step inside `Picker.pick()`, without an `await`
+  between them, or two requests could take the last slot. A rejection leaves no
+  trace but its count: no reservation, no index entry, no turn in the rotation.
+  Policies know nothing about the limit. There is no queue in the gateway on
+  purpose, and a full worker is not an unhealthy one: `/readyz` stays 200.
+
 - **Prefix index** (`gateway/kvindex.py`, ADR 0006). Same ownership as the
   registry: event loop only, no `await`. `Picker.pick()` records the prompt in
   the index before it reserves, and the reservation stays last. Reading a

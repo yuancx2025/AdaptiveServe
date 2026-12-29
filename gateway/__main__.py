@@ -12,6 +12,9 @@ The same, following each worker's prefix cache (192,000 tokens of KV cache):
 
 Weighing the cache against each worker's queued work instead of a fixed gap:
   python -m gateway --policy cost-aware --prefix-index-bytes 768000 --cost-bytes-per-token 7.25 --worker ...
+
+At most 18 requests per worker, and a 429 for one that does not fit (vLLM runs 16 at a time):
+  python -m gateway --policy cost-aware --max-in-flight 18 --prefix-index-bytes 768000 --worker ... --worker ...
 """
 
 from __future__ import annotations
@@ -181,6 +184,14 @@ def main() -> None:
         "--write-timeout", **duration, default=cfg.write_timeout, help="deadline for each write to the client"
     )
     ap.add_argument(
+        "--max-in-flight",
+        type=int,
+        default=0,
+        metavar="N",
+        help="most requests a --worker may hold; one that does not fit gets a 429 (0 = no limit).\n"
+        "A little above the engine's --max-num-seqs, so that its queue stays short",
+    )
+    ap.add_argument(
         "--retries",
         type=int,
         choices=(0, 1),
@@ -194,6 +205,8 @@ def main() -> None:
         ap.error("--health-interval and --health-timeout must be positive")
     if args.prefix_index_bytes and not args.worker:
         ap.error("--prefix-index-bytes needs --worker")
+    if args.max_in_flight and not args.worker:
+        ap.error("--max-in-flight needs --worker")
     if args.policy in NEEDS_INDEX and not args.prefix_index_bytes:
         ap.error(f"--policy {args.policy} needs --prefix-index-bytes (a replica's KV cache size in tokens, times 4)")
 
@@ -217,7 +230,13 @@ def main() -> None:
                 default_output_tokens=args.cost_default_output_tokens,
             )
             router = Router(
-                registry, args.policy, index, affinity, cost, benchmark_diagnostics=args.benchmark_route_diagnostics
+                registry,
+                args.policy,
+                index,
+                affinity,
+                cost,
+                benchmark_diagnostics=args.benchmark_route_diagnostics,
+                max_in_flight=args.max_in_flight,
             )
         except ValueError as e:
             ap.error(str(e))

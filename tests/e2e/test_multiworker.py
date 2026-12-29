@@ -9,6 +9,7 @@ reservation or its work.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import random
 import time
@@ -61,10 +62,11 @@ def gateway(
     load_gap: int = 8,
     cost: CostModel | None = None,
     cfg: Config | None = None,
+    limit: int = 0,
 ) -> str:
     registry = Registry([Worker(i, httpx.URL(u)) for i, u in upstreams.items()], fail_threshold=2)
     index = PrefixIndex(upstreams, index_blocks * BLOCK_BYTES) if index_blocks else None
-    router = Router(registry, policy, index, Affinity(load_gap=load_gap), cost)
+    router = Router(registry, policy, index, Affinity(load_gap=load_gap), cost, max_in_flight=limit)
     monitor = HealthMonitor(registry, interval=interval, timeout=0.5)
     return serve(build_app(Proxy(cfg or Config(), router), router, monitor))
 
@@ -266,6 +268,87 @@ def test_static_gateway_has_no_worker_endpoints(serve, path: str) -> None:
     proxy = Proxy(Config(), StaticPicker(Worker("w0", httpx.URL(serve(mock(), lifespan="off")))))
     gw = serve(build_app(proxy))
     assert httpx.get(gw + path, trust_env=False).status_code == 404
+
+
+# --- A limit on the requests in flight
+
+
+class Counted:
+    """A mock worker that remembers the most completions it ever had at once."""
+
+    def __init__(self, mock: MockServer) -> None:
+        self.mock, self.now, self.most = mock, 0, 0
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http" or not scope["path"].startswith("/v1/"):
+            return await self.mock(scope, receive, send)
+        self.now += 1
+        self.most = max(self.most, self.now)
+        try:
+            await self.mock(scope, receive, send)
+        finally:
+            self.now -= 1
+
+
+@pytest.mark.parametrize("policy", ["least-request", "cost-aware"])
+def test_no_worker_holds_more_than_the_limit(serve, caplog, policy: str) -> None:
+    """100 requests, 24 at a time, for two workers that may hold 4 each."""
+    caplog.set_level(logging.INFO, logger="gateway.proxy")
+    a, b = Counted(mock(ttft=0.05)), Counted(mock(ttft=0.05))
+    upstreams = {"a": serve(a, lifespan="off"), "b": serve(b, lifespan="off")}
+    gw = gateway(serve, policy, upstreams, interval=60, index_blocks=100, limit=4)
+
+    async def send_all() -> list[httpx.Response]:
+        slots = asyncio.Semaphore(24)
+
+        async def send(client: httpx.AsyncClient, n: int) -> httpx.Response:
+            async with slots:
+                body = {"prompt": f"{n}" * 300, "max_tokens": 2}
+                return await client.post(gw + "/v1/completions", json=body, headers={"X-Request-ID": f"r{n}"})
+
+        async with httpx.AsyncClient(trust_env=False, timeout=10) as client:
+            return await asyncio.gather(*(send(client, n) for n in range(100)))
+
+    # One client: making one per request would starve the servers' threads.
+    got = asyncio.run(send_all(), debug=False)
+    statuses = Counter(r.status_code for r in got)
+    assert statuses.keys() == {200, 429} and statuses.total() == 100, statuses
+    assert (a.most, b.most) == (4, 4), "the limit was passed, or never reached"
+    for n, r in enumerate(got):
+        if r.status_code == 429:
+            assert (r.headers["retry-after"], r.headers["x-request-id"]) == ("1", f"r{n}")
+            assert "x-worker-id" not in r.headers and r.text == "Too Many Requests\n"
+    after = drained(gw)
+    assert sum(w["outcomes"].get("ok", 0) for w in after.values()) == statuses[200]
+    debug = httpx.get(gw + "/debug/workers", trust_env=False).json()
+    assert debug["admission"] == {"max_in_flight": 4, "rejected": statuses[429]}
+    wait_for(lambda: sum(r.getMessage() == "request finished" for r in caplog.records) == 100)
+    rejected = [r for r in caplog.records if getattr(r, "fields", {}).get("outcome") == "rejected"]
+    assert len(rejected) == statuses[429]
+    # Expected under load, so not a warning.
+    assert all(r.levelno == logging.INFO and "worker" not in r.fields for r in rejected)
+    assert httpx.get(gw + "/readyz", trust_env=False).status_code == 200
+
+
+def test_ready_and_healthy_while_every_worker_is_full(serve) -> None:
+    """A health check must not take the gateway away because it is busy."""
+    gw = gateway(serve, "least-request", caching_mocks(serve), limit=1)
+    with httpx.Client(trust_env=False, timeout=10) as client, ExitStack() as stack:
+        assert {hold(stack, client, gw, "x", 10) for _ in range(2)} == {"a", "b"}
+        assert complete(gw) == (429, None)
+        assert httpx.get(gw + "/readyz", trust_env=False).status_code == 200
+    drained(gw)
+    assert complete(gw)[0] == 200
+
+
+def test_one_prefix_shared_by_all_traffic_uses_both_workers(serve) -> None:
+    """The policy ignores load here (queue weight 0), so only the limit can
+    move a request away from the worker that has the prefix."""
+    gw = gateway(serve, "cost-aware", caching_mocks(serve), index_blocks=200, cost=CostModel(queue_weight=0), limit=2)
+    assert post(gw, SHARED, 1) == "a"
+    with httpx.Client(trust_env=False, timeout=10) as client, ExitStack() as stack:
+        assert [hold(stack, client, gw, SHARED, 10) for _ in range(3)] == ["a", "a", "b"]
+    assert drained(gw)["b"]["prefix"]["reasons"] == {"spill": 1}
 
 
 # --- Prefix-aware routing, in front of mocks with a prefix cache

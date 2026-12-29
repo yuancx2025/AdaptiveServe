@@ -76,13 +76,13 @@ class Metrics:
             self._router, self._policy = None, "static"
             self._worker_ids = [picker.worker.id]
         # The policies that read the prefix index always give a reason, the
-        # others never do. A retry is a reason under every policy.
+        # others never do. A spill or a retry can happen under every policy.
         if self._router is None:
             self._reasons, first_byte_reasons = [], [NO_REASON]
         elif self._policy in NEEDS_INDEX:
             self._reasons = first_byte_reasons = [str(r) for r in Reason]
         else:
-            self._reasons = [str(Reason.RETRY)]
+            self._reasons = [str(Reason.SPILL), str(Reason.RETRY)]
             first_byte_reasons = [NO_REASON, *self._reasons]
         self._requests = Counter({(e, str(o)): 0 for e in (*_ENDPOINTS.values(), OTHER) for o in Outcome})
         self._streams_cut = Counter({str(o): 0 for o in Outcome})

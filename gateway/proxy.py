@@ -90,13 +90,19 @@ class Selection:
     route_evidence: RouteEvidence | None = None  # opt-in, two-replica benchmark
 
 
+@dataclass(frozen=True)
+class Rejected:
+    """What pick() returns when a worker is up but none has room."""
+
+
 class Picker(Protocol):
     """Chooses a worker for a request: StaticPicker, or gateway.router.Router
     (round-robin, least-request, prefix-aware, cost-aware). Reading the
     prompt and max_tokens is why the already-read body is passed in. All methods run on the event
     loop, so they must be fast and must not block or await.
 
-    pick() returns the selection, or None if no worker is available. A picker that tracks load
+    pick() returns the selection, None if no worker is available, or Rejected
+    if they are full, which reserves nothing. A picker that tracks load
     reserves the worker inside pick(), as its last step: if pick() raises,
     the proxy answers 503 and calls neither method below. On a retry, exclude
     holds the ID of the worker that failed.
@@ -117,7 +123,9 @@ class Picker(Protocol):
     refused() may be called at any time in between: nothing listens at the
     worker's address, so it should get no more requests."""
 
-    def pick(self, scope: Scope, body: bytes, exclude: Collection[str] = frozenset()) -> Selection | None: ...
+    def pick(
+        self, scope: Scope, body: bytes, exclude: Collection[str] = frozenset()
+    ) -> Selection | Rejected | None: ...
 
     def release(self, rs: RequestState) -> None: ...
 
@@ -155,6 +163,7 @@ class Outcome(StrEnum):
     UPSTREAM_5XX = "upstream_5xx"
     BAD_REQUEST = "bad_request"
     NO_WORKER = "no_worker"
+    REJECTED = "rejected"  # the workers are up, but full: the client should slow down
     CLIENT_CANCELLED = "client_cancelled"
     UPSTREAM_ERROR = "upstream_error"  # transport failure: connect error, reset, protocol error
     UPSTREAM_IDLE = "upstream_idle_timeout"
@@ -384,15 +393,19 @@ class Proxy:
         self, scope: Scope, body: bytes, rs: RequestState, exclude: Collection[str] = frozenset()
     ) -> Selection | None:
         """Asks the picker for a worker, which it reserves. The caller must
-        begin an attempt with it, or nothing would release it."""
+        begin an attempt with it, or nothing would release it. None if no
+        worker is up."""
         start = time.perf_counter_ns()
         try:
-            return self.picker.pick(scope, body, exclude)
+            picked = self.picker.pick(scope, body, exclude)
         except Exception as e:  # a broken picker fails this request, not the gateway
             # Not NO_WORKER: a bug in the policy must not read as "every worker is down".
             raise _NotPlaced(503, Outcome.INTERNAL_ERROR) from e
         finally:
             rs.routing_duration_ms = (rs.routing_duration_ms or 0.0) + (time.perf_counter_ns() - start) / 1_000_000
+        if isinstance(picked, Rejected):
+            raise _NotPlaced(429, Outcome.REJECTED)
+        return picked
 
     def _begin_attempt(self, rs: RequestState, selection: Selection) -> None:
         rs.worker, rs.selection, rs.slot_held = selection.worker, selection, True
@@ -554,6 +567,8 @@ class Proxy:
             (b"content-length", str(len(text)).encode()),
             (b"x-request-id", rs.id.encode()),
         ]
+        if status == 429:
+            headers.append((b"retry-after", _RETRY_AFTER))
         try:
             await self._send(send, {"type": "http.response.start", "status": status, "headers": headers})
             await self._send(send, {"type": "http.response.body", "body": text, "more_body": False})
@@ -655,6 +670,10 @@ _KEEPALIVE_EXPIRY = 4.0
 # Failures that leave the client with nothing seen, so another worker can take
 # the request: no connection, or one that broke before the worker's headers.
 _WORTH_A_RETRY = (httpx.ConnectTimeout, httpx.NetworkError, httpx.RemoteProtocolError)
+
+# Seconds, sent with a 429. A replica at its limit frees a slot every 0.1 to 0.4 s
+# (Week 4's P2 and P4), so after one second there is room again unless the overload lasts.
+_RETRY_AFTER = b"1"
 
 # How long aclose() waits for in-flight requests. Requests it waits for have
 # normally been cancelled already, so they end within milliseconds; the bound
@@ -790,6 +809,7 @@ __all__ = [
     "Outcome",
     "Picker",
     "Proxy",
+    "Rejected",
     "RequestState",
     "StaticPicker",
     "Worker",

@@ -87,7 +87,7 @@ predictions committed first).** No improvement is required.
 
 - [x] A refused connection takes a worker out at once ([0005](docs/decisions/0005-routing-state.md))
 - [x] One retry on the other worker, never after the status line ([0003](docs/decisions/0003-streaming-timeouts.md))
-- [ ] `--max-in-flight`: a request that does not fit gets a `429` and reserves nothing
+- [x] `--max-in-flight`: a request that does not fit gets a `429` and reserves nothing ([0009](docs/decisions/0009-admission-control.md))
 - [ ] Simulator with the limit; predictions committed
 - [ ] Week 5 Slurm job; rejections in `summarize.py`
 - [ ] Two kill drills on real vLLM
@@ -191,7 +191,8 @@ to the workload's measured value.
 `--policy round-robin|least-request|prefix-aware|prefix-hash|cost-aware`, `--affinity-*`, `--cost-*` and
 `--health-*` flags) can't be mixed. With several workers, a request whose worker fails
 before the client got a status line is tried once on another one (`--retries 0` turns
-that off).
+that off). `--max-in-flight N` limits the requests each worker holds: one that does not
+fit gets a `429` at once ([0009](docs/decisions/0009-admission-control.md)).
 `/readyz` and `/debug/workers` exist only with `--worker`.
 
 ## Running on the cluster
@@ -217,7 +218,7 @@ process on one event loop, so that is where its limit shows first.
 | `gateway/kvindex.py` | Week 3: which prompt prefixes each worker probably has cached |
 | `gateway/cost.py` | Week 4: each request's estimated work, and the cost-aware score |
 | `gateway/metrics.py` | Week 6: what `GET /metrics` tells Prometheus |
-| `gateway/admission` | Week 5 |
+| `gateway/admission.py` | Week 5: which request fits, and what happens to one that does not |
 | `mockworker/` | `python -m mockworker`: CPU fake vLLM (TTFT/ITL knobs, crash injection) |
 | `tests/unit`, `tests/e2e` | per-module tests; gateway + mockworker over real sockets |
 | `learning/` | theory scripts and notes, one folder per topic |
