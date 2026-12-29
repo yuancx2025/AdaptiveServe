@@ -35,3 +35,17 @@ Preconditions:
 - Equal scores go to the next worker in turn, so after a divert both workers have the prefix and its requests can alternate.
 - Hold streams with `X-Mock-TTFT-Ms` below the 1s idle timeout and end them with `curl -m`. Letting a 1,000-token stream run would hit the 4s request cap.
 - The mock's prefill cost (5ms per 64-token block) is close to the default 0.07256 ms per token, but its decode speed is not a GPU's. These drives show the routing decisions, not the latency a real replica would give.
+
+### Optional P5 decision evidence
+
+Start a disposable two-worker gateway with the prefix index and
+`--benchmark-route-diagnostics`. For each request with its own
+`X-Request-ID`, the existing terminal JSON log must have a bounded
+`route_evidence` object: eligible candidate IDs, matched bytes, pre-pick
+in-flight and reserved work, queue score, and same-state affinity-only,
+gap-8 and least-request shadow choices. Compare with diagnostics disabled
+using matched request sequences; chosen workers and reservation release must
+be identical. Verify no prompt text or block keys are emitted, and logs join
+exactly to client IDs. Record routing p99 with diagnostics enabled for 32 KiB
+prompts; requirement <1 ms. No additional hot-path I/O or reservation after
+the existing atomic pick. Shadow ranks are not alternate run trajectories.

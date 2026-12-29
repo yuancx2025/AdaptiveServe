@@ -71,3 +71,11 @@ shape, as prefix-aware does.
 - Routing took 0.21 ms at p50 and 0.31 ms at p99 for cost-aware with 32 KB
   prompts and two workers (0.14 and 0.22 ms for prefix-aware), measured on a
   cloud container, one pick at a time.
+
+### Post-hoc follow-up (Dec 21, 2026)
+
+See the [Week 4 follow-up](../reports/week4-followup/README.md). The original measured P2/P3 advantage is small relative to prefix-aware routing, P2 recorded zero cost-aware load diversions, and the saturated P4 control is negative. The exploratory simulator replay did not justify changing the production cost formula. Keep its frozen coefficients, add opt-in bounded route diagnostics for P5, and compare with affinity-only under churn before deciding on a slot-pressure term or reservation-lifetime changes. This is a hypothesis and feasibility protocol, not a new measured efficacy claim.
+
+### P5 feasibility decision (Dec 29, 2026)
+
+The bounded two-GPU P5 pilot was valid but failed its preregistered reference-pressure gate. All four policies attained identical SLO goodput; cost-aware made four strict diversions (1.00%) but did not demonstrate a performance benefit over affinity-only. See the [measured addendum](../reports/week4-followup/README.md#measured-p5-feasibility-result-dec-21-audited-dec-29-2026). Keep the frozen coefficients and ledger lifetime unchanged; no confirmatory GPU run is warranted under this protocol. Any slot-pressure-aware or residual-work-aware alternative requires a separate hypothesis and new verification.

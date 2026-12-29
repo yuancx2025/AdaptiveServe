@@ -1,0 +1,9 @@
+{
+  "pilot_gate": "NO-GO",
+  "candidate": "C1",
+  "rate": 6,
+  "seed": 5101,
+  "measured_per_policy": 400,
+  "confirmation_submitted": false,
+  "rule": "coverage >=4, spread >=2 quartiles; gap8 departures/arrivals >=.95, pressure >=.1, waiting growth <=2"
+}

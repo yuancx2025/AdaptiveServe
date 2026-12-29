@@ -1,0 +1,5 @@
+workload,arms,paired_rounds,requests_per_round,all_exact_equivalent,cpu_p50_change_pct_median,cpu_p50_change_pct_min,cpu_p50_change_pct_max,cpu_p99_change_pct_median,cpu_p99_change_pct_min,cpu_p99_change_pct_max
+mock_32k,8,3,500,true,-4.903452,-7.208752,1.550906,-6.365048,-7.561129,-2.870788
+mixed_32k,8,3,500,true,-1.295790,-3.191743,1.960414,1.718172,-7.082807,5.556828
+cold_32k,8,3,500,true,-1.352865,-2.809530,-0.026071,-0.549539,-2.603020,2.645419
+real_tokenizer_c1,8,3,734,true,-2.140176,-3.033251,0.063376,-2.557932,-5.682892,4.961940
