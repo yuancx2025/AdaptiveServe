@@ -11,7 +11,7 @@
 - `worker-state` shows `adaptiveserve_worker_up`, `_transitions_total`, `_in_flight`, `_limit` (0 without `--max-in-flight`) and `_reserved_tokens{kind}` per worker.
 - `retries` counts a request that a second worker took over in `adaptiveserve_retries_total{first_worker}`, by the worker that failed.
 - `settings` names the policy and the limit in the labels of `adaptiveserve_info`.
-- `routing-reasons` shows `adaptiveserve_route_reasons_total{worker,reason}` and, with a prefix index, `adaptiveserve_prompt_bytes_total`, `adaptiveserve_matched_bytes_total` and `adaptiveserve_unreadable_prompts_total`.
+- `routing-reasons` shows, with a prefix index, `adaptiveserve_route_reasons_total{worker,reason}`, `adaptiveserve_prompt_bytes_total`, `adaptiveserve_matched_bytes_total` and `adaptiveserve_unreadable_prompts_total`.
 - `static-metrics` serves the request metrics on a gateway started with `--upstream`, without the metrics about worker state.
 
 ## How to get to it (user POV)
@@ -49,7 +49,7 @@ Preconditions:
 - The default idle timeout of 1s cuts a silent worker off exactly when its request would become overdue, so the overdue drive shows nothing on the default stack.
 - A request counts when it ends. curl can return just before that, so wait a moment before reading.
 - Without `"stream": true` the first byte arrives with the whole answer. Such a request reads as late, and as overdue, when the answer takes over 1 s.
-- The policies that need a prefix index give a reason for every choice. The others give none, so their first-byte series say `reason="none"`. A retry has the reason `retry` under every policy. `adaptiveserve_route_reasons_total` has only `spill` and `retry` without a prefix index.
+- The policies that need a prefix index give a reason for every choice. The others give none, so their first-byte series say `reason="none"`. A retry has the reason `retry` under every policy. `adaptiveserve_route_reasons_total` needs a prefix index (`--prefix-index-bytes`), and then has only `spill` and `retry` under round robin and least-request. `adaptiveserve_retries_total` needs none.
 - `adaptiveserve_worker_transitions_total` starts at `1`: the first probe marks the worker up.
 - `adaptiveserve_ledger_corrections_total` must be `0` after every drive. Anything else is a bug in the gateway.
 - `verify.sh metrics` reads the mockworkers, not the gateway.
