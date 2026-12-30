@@ -66,7 +66,9 @@ uv run python deploy/compose/drill.py check              # do all seven still lo
 One run of `check` on December 23, on a laptop with mock workers. "Seen" and "healthy"
 are the seconds until every expected sign was there, and until the page was healthy
 again after the repair. Each picture was still there 45 s later. `overload-limited` came
-with Week 5: that row is from December 30, in a cloud container.
+with Week 5: that row is from December 30, in a cloud container. `slow-replica` runs at
+6 req/s since then. At 8 the slow replica got all it could serve, a queue built up, and in five
+of five runs the page showed an overload 45 s later.
 
 | Fault | What gives it away | Seen | Healthy |
 | --- | --- | ---: | ---: |

@@ -180,11 +180,12 @@ FAULTS = {
             Sign("within SLO under 95%: a rejection is a miss", lambda: one("Within SLO", "within SLO") < 0.95),
         ],
     ),
-    # Slow, but with room to spare: at 5 times the delay and the usual rate its
-    # slots fill up within a minute, and it looks like an overload.
+    # Slow, but with room to spare: when its 16 slots fill up, it looks like an
+    # overload. A request takes 64 * 60 ms = 3.8 s, so it can serve 4.2 per second,
+    # and gets about half of the traffic. At 8 req/s that was all it could do.
     "slow-replica": Fault(
         "replica-b takes 3 times as long per token (and there is less traffic, so that its slots suffice)",
-        lambda: restart(B, "load", ITL_B="60ms", RATE="8"),
+        lambda: restart(B, "load", ITL_B="60ms", RATE="6"),
         [
             Sign("panel 6: replica-b over twice as slow", lambda: ask("6", EACH)[B] > 2 * ask("6", EACH)[A]),
             Sign("panel 2: p95 of the first token still under 1 s", lambda: one("2 ", "p95") < 1),

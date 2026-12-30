@@ -445,7 +445,7 @@ check from W6-1 needs a running stack. Two more tests do not.
 | --- | --- | --- |
 | A replica dies | `docker compose kill replica-b` | Replicas up 1 of 2 within 15 s. Panel 3: only the streams that had started are cut. Panel 11: retries from replica-b |
 | Overload | Load at twice the capacity | "Overdue now" rises first. Panel 1: total flat, "late" or "rejected" grows. Panel 5: queue dominates |
-| A replica is slow, not dead | Restart replica-b with 3 times the token delay, at 8 req/s | Panel 6: replica-b above replica-a. Panel 2 hardly moves. Health stays up: probes cannot see this |
+| A replica is slow, not dead | Restart replica-b with 3 times the token delay, at 6 req/s (8 until December 30, which was all it could serve) | Panel 6: replica-b above replica-a. Panel 2 hardly moves. Health stays up: probes cannot see this |
 | The cache map is wrong | Restart replica-a with a sixth of the cache the gateway was told about | Panel 8: replica-a's count stays below its prediction |
 | Locality backfires | All traffic on one prefix, `--cost-queue-weight 0`, no limit | Panel 7: one replica has all the traffic, perfect cache hits and a growing queue, beside an idle one. Panel 9: only `affinity`, never `load` |
 | Metrics are lost | Take replica-b off the Prometheus network | Panel 13 and "Replicas up": one target gone. replica-b's vLLM lines stop and do not fall to 0. Panel 1 does not change |
