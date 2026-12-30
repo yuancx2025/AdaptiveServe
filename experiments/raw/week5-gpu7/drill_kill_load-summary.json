@@ -1,0 +1,16 @@
+{
+  "requests": 1560,
+  "by_status_and_outcome": {
+    "200 ok": 1067,
+    "200 upstream_error cut": 5,
+    "429 rejected": 488
+  },
+  "answered_by_a_second_worker": 1,
+  "worker_down": [
+    {
+      "worker": "replica-b",
+      "unix_time": 1798599020.774,
+      "reason": "refused"
+    }
+  ]
+}

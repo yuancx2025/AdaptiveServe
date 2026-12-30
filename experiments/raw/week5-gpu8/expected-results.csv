@@ -1,0 +1,15 @@
+name,num_prompts,offered_rate,expect_output_len,max_in_flight
+P2_limit-off_rate24_r1,2880,24,64,
+P2_limit-on_rate24_r1,2880,24,64,18
+P2_limit-off_rate24_r2,2880,24,64,
+P2_limit-on_rate24_r2,2880,24,64,18
+P2_limit-off_rate24_r3,2880,24,64,
+P2_limit-on_rate24_r3,2880,24,64,18
+P4_limit-off_rate6_r1,900,6,,
+P4_limit-on_rate6_r1,900,6,,18
+P4_limit-off_rate6_r2,900,6,,
+P4_limit-on_rate6_r2,900,6,,18
+P4_limit-off_rate6_r3,900,6,,
+P4_limit-on_rate6_r3,900,6,,18
+P2_limit-off_rate13_r1,1560,13,64,
+P2_limit-on_rate13_r1,1560,13,64,18

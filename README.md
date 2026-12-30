@@ -90,8 +90,8 @@ predictions committed first).** No improvement is required.
 - [x] `--max-in-flight`: a request that does not fit gets a `429` and reserves nothing ([0009](docs/decisions/0009-admission-control.md))
 - [x] Simulator with the limit; [predictions committed](docs/reports/05-preregistered-predictions.md) before any GPU run
 - [x] Week 5 Slurm job (`deploy/slurm/week5-admission.sbatch`); rejections in `summarize.py`
-- [ ] Two kill drills on real vLLM
-- [ ] Limit on and off on two GPUs, Report 05
+- [x] Two kill drills on real vLLM: zero new 502s; the loaded survivor rejected more than predicted ([Report 05](docs/reports/05-admission-control.md#gpu-7--reliability))
+- [x] Limit on and off on two GPUs: 14/14 valid matrix runs, [Report 05](docs/reports/05-admission-control.md) ([GPU-7 evidence](experiments/raw/week5-gpu7/), [GPU-8 evidence](experiments/raw/week5-gpu8/))
 - [ ] Rejections, the limit and retries on the dashboard
 
 ## Week 6 milestone (Jan 4 – Jan 10, 2027; started Dec 23, before Week 5)
