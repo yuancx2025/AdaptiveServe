@@ -311,6 +311,7 @@ def simulate(
         "load": sum(p["reasons"].get("load", 0) for p in prefixes) / len(prompts),
         "spill": sum(p["reasons"].get("spill", 0) for p in prefixes) / len(prompts),
         "rejected": len(rejected) / len(prompts),
+        "rejected_after": 1 - len(late) / sent_after if sent_after else 0.0,
         "good_share_after": sum(map(is_good, late)) / sent_after if sent_after else 0.0,
         "p95_ttft_after": ttfts_after[int(len(ttfts_after) * 0.95)] if ttfts_after else 0.0,
         "seconds": now / 1000,

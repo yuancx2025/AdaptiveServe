@@ -92,7 +92,13 @@ predictions committed first).** No improvement is required.
 - [x] Week 5 Slurm job (`deploy/slurm/week5-admission.sbatch`); rejections in `summarize.py`
 - [x] Two kill drills on real vLLM: zero new 502s; the loaded survivor rejected more than predicted ([Report 05](docs/reports/05-admission-control.md#gpu-7--reliability))
 - [x] Limit on and off on two GPUs: 14/14 valid matrix runs, [Report 05](docs/reports/05-admission-control.md) ([GPU-7 evidence](experiments/raw/week5-gpu7/), [GPU-8 evidence](experiments/raw/week5-gpu8/))
+- [ ] Per-request evidence of the GPU runs, sanitized and committed
 - [ ] Rejections, the limit and retries on the dashboard
+
+**Gate passed.** Under overload (P2 at 24 req/s), 90% of the requests sent after the warm-up
+were in time with a limit of 18, and none without it. At normal load both were the same. Killing
+a replica caused no `502` (Week 2: 12). The survivor then rejected half of the traffic, because
+half of the prefix cache was lost with the other one.
 
 ## Week 6 milestone (Jan 4 – Jan 10, 2027; started Dec 23, before Week 5)
 

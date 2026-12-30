@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from benchmarks import week5_predict
+from benchmarks import week5_predict, week5_report
 from benchmarks.drill_requests import rows, summary
 from benchmarks.limit_check import check
 from mockworker import Config as MockConfig
@@ -56,6 +56,30 @@ def test_the_committed_predictions_are_what_the_script_writes() -> None:
     p4 = week5_predict.CELLS[1]
     again = week5_predict.row(p4, week5_predict.LIMIT, seeds=5)
     assert {k: str(v) for k, v in again.items()} == committed[3]
+
+
+def committed_csv(name: str) -> list[dict[str, str]]:
+    with (ROOT / "docs/reports/week5" / name).open(newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def as_text(row: dict[str, object]) -> dict[str, str]:
+    return {k: str(v) for k, v in row.items()}
+
+
+def test_report_05s_figure_is_drawn_from_the_committed_evidence(monkeypatch) -> None:
+    monkeypatch.chdir(ROOT)
+    rows = week5_report.shares()
+    assert (ROOT / "docs/reports/week5/requests.svg").read_text() == week5_report.figure(rows)
+    assert [as_text(r) for r in rows] == committed_csv("requests.csv")
+    for r in rows:
+        assert sum(float(r[p]) for p in week5_report.PARTS) == pytest.approx(1, abs=2e-4), r
+
+
+def test_report_05s_explanation_of_the_drill_can_be_simulated_again() -> None:
+    """The row that stands for the drill. The report compares it with the GPU."""
+    drill = week5_report.SURVIVOR[1]
+    assert as_text(week5_report.survivor(*drill)) == committed_csv("survivor-simulated.csv")[1]
 
 
 # --- limit_check.py

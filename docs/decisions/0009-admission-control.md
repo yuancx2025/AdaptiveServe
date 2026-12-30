@@ -1,7 +1,7 @@
 # 0009: A limit on the requests in flight
 
-Status: accepted (Dec 29, 2026). The limit of 18 is provisional until the Week 5 GPU
-runs. (0008 is used by the open PR 19.)
+Status: accepted (Dec 29, 2026), and measured on two GPUs the same day
+([Report 05](../reports/05-admission-control.md)). (0008 is used by the open PR 19.)
 
 ## Context
 
@@ -60,6 +60,13 @@ Goodput in requests/s (share rejected), SIMULATED, cost-aware with α = 0.1, fiv
 
 ## Consequences
 
+- Measured with a limit of 18: under overload 90% of the requests sent after the warm-up
+  were in time on P2 at 24/s, and 72% on P4 at 6/s, against 0% and 1% without it. P4's
+  p95 to the first token was 1.2 s, over the 1 s target. 16 would be the next to try there.
+- The limit protects latency, not capacity. When one of two replicas died, the survivor
+  rejected half of the requests, because half of the prefix cache was gone as well.
+- The spill rule moved only 17 requests in those runs. No GPU run has tested it with
+  traffic that shares one prefix, which it is there for.
 - Below capacity the limit does almost nothing. In simulation it rejects 2–3% on P2 at
   13/s, during the cold start.
 - Rejecting work always makes the rest look faster. A rejection counts as a miss in

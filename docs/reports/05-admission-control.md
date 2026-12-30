@@ -82,7 +82,10 @@ was answered by the second worker. The first drill's replacement became
 healthy 40.119 s after it was started, and subsequent requests reached both
 replicas. Four/five already-started streams were cut, not silently replayed.
 This matches the no-fresh-502 prediction, with four cuts instead of about
-three in the light drill. It is evidence of graceful failure, **not** zero
+three in the light drill. In Week 2 the same light drill, with the same seed, had
+12 responses with `502` and 3 cut streams, and replica-b was taken out after 3.3 s
+([Report 02](02-distributed.md#replica-kill-and-restart)). Failed requests went
+from 15 to 4 of 200. It is evidence of graceful failure, **not** zero
 request loss.
 
 The loaded drill rejected 31.28% over the entire run. The preregistration
@@ -97,6 +100,40 @@ rough preregistered estimate. The 60 s window is illustrative, not an
 extra preregistered gate and not a direct measurement of when its cache
 finished warming. From 50 s after the first client send, the rejection share
 was likewise 49.89% (455/912).
+
+### Why the survivor rejected half (post-hoc)
+
+The prediction was wrong, not the gateway. It assumed that one replica serves half
+of what two do, about 10 requests/s. That holds only while each replica needs to
+remember half of the prefixes. After the kill the survivor gets all 80. They are
+80 × 3,072 = 245,760 tokens, and its cache holds 192,000, so at most 62 prefixes
+fit at a time. Requests keep evicting each other's prefixes, and each miss costs
+about 220 ms of GPU time.
+
+Simulating one replica with the drill's traffic and limit gives the measured
+numbers. Requests after the warm-up (cache hits: whole run), mean of four seeds:
+
+| Case | Cache hits | Rejected | Answered/s |
+|---|---:|---:|---:|
+| **Measured:** the survivor, from 10 s after the kill | not recorded | **49.3%** | **6.65** |
+| SIMULATED: one replica, all 80 prefixes | 61.9% | 49.4% | 6.58 |
+| SIMULATED: the same with twice the cache | 87.6% | 16.3% | 10.88 |
+| SIMULATED: one replica, only its own 40 prefixes | 91.1% | 14.6% | 11.10 |
+
+Week 3 measured the same limit in another way. Under least-request both replicas saw
+all 80 prefixes, and together served 12.74 requests/s, or 6.37 each
+([Report 03](03-prefix-routing.md#gpu-3-matrix)).
+
+**What it means.** Losing one of two replicas cost about two thirds of the capacity
+for this workload, because half of the cache went with it. Cache-aware routing lets
+the fleet use its caches as one large one. That is where its gain comes from, and it
+is also what a failure takes away. To survive the loss of a replica, the remaining
+caches have to hold the working set, not only the remaining GPUs the load.
+
+This is a diagnosis, not a measurement: the survivor's hit rate during the drill is
+not in the committed evidence. The gateway's snapshots before and after the drill
+have vLLM's cache counters, so the full evidence can test it.
+[Simulated cases](week5/survivor-simulated.csv).
 
 [Raw drill summaries](../../experiments/raw/week5-gpu7/) ·
 [Event timestamps](../../experiments/raw/week5-gpu7/events.csv) ·
@@ -118,6 +155,11 @@ arrays' exact numerator/denominator, rather than the rounded
 | P4 @ 6 | 18 | 3 | 4.08 | **4.30** | 4.21 | 4.65 | 21.3 / 18.78 | 1278 / 1198 | 27.2 | 0.00 |
 | P2 @ 13 | off | 1 | 13.00 | **13.00** | 11.55 | 12.88 | 0.0 / 0.00 | 63 / 99 | 34.1 | 89.29 |
 | P2 @ 13 | 18 | 1 | 12.99 | **13.00** | 12.15 | 12.60 | 2.5 / 2.18 | 64 / 102 | 28.2 | 89.06 |
+
+![Share of requests answered in time, late, or rejected, with and without the limit](week5/requests.svg)
+
+The figure covers the whole run, cold start included, so its shares are lower than the
+primary result. [Values](week5/requests.csv).
 
 [Full original summary CSV](../../experiments/raw/week5-gpu8/summary.csv) ·
 [Aggregate CSV](week5/aggregate.csv) · [Validation details](week5/validation.json).
@@ -158,6 +200,10 @@ following were additionally inspected in the original artifacts:
 | Gateway CPU | Peak 41% of one core, below 70% |
 | Paired arrivals | All seven pairs' counts and input lengths matched; maximum 8 ms difference in relative send offsets rounded to milliseconds. Workloads reused within pairs by the benchmark script; prompt text itself was not independently hash-compared |
 
+**Not committed yet:** the per-request client results, the route samples and snapshots,
+and the per-request tables of the drills. Weeks 2 to 4 committed theirs. Until then the
+primary result can be checked for consistency, but not recomputed from the repository.
+
 The audit is compact; the private per-request client JSONs, before/after
 snapshots, route samples and server logs were inspected on the cluster and
 are not committed wholesale. Per-run counts, cache shares, CPU, throughput,
@@ -193,12 +239,42 @@ text and server logs, following the repository's sanitization convention.
    conditions. The predicted-vs-counted gap stays under the validity
    threshold.
 5. **Reliability:** no new 502 responses in either real kill drill;
-   already-started streams can still be truncated. The survivor rejects
-   much more traffic than predicted under failure. This is a limitation
-   to investigate, not a failed functional gate.
+   already-started streams can still be truncated. The survivor rejected
+   twice what was predicted, because the prediction ignored that half of the
+   cache is lost with the replica ([diagnosis](#why-the-survivor-rejected-half-post-hoc)).
+
+### How far this goes
+
+- **"0 to 21.62" is not a speedup.** Under any overload that lasts, the arm without a
+  limit ends near 0, because the queue only grows. The result is that about 90% of the
+  requests sent after the warm-up are answered in time although more arrive than fit.
+- **The overload was mild.** 24 requests/s is 1.1 times what the replicas completed
+  without a limit (21.57), and 1.2 times Week 3's closed-loop capacity (20.01).
+- **The spill rule was hardly tested.** It moved 17 of the 11,023 requests answered with
+  the limit on. It is
+  a safety valve for traffic that shares one prefix, which this matrix does not have.
+- **The gateway's limit was not compared with vLLM's own** (`--max-num-queued-reqs`), so
+  this does not show that a limit in the gateway is better than one in the engine.
+- **The client never retries a `429`.** Real clients do, and then the offered load rises.
 
 These results support the preregistered directional hypotheses on this
 hardware and these workloads. Three pairs per overload condition and one
 moderate pair do not support broad statistical significance, universal
 optimality of 18, or generalized speedup claims. The gateway's dashboard
 work and the follow-up limit-16 experiment remain separate tasks.
+
+## Reproduce
+
+On the cluster, from a clean checkout of the measured commit:
+
+```bash
+source deploy/slurm/site.env
+DRILLS_ONLY=1 GRES=$GPU_GRES_2 deploy/slurm/submit.sh deploy/slurm/week5-admission.sbatch w5-drills
+GRES=$GPU_GRES_2 deploy/slurm/submit.sh deploy/slurm/week5-admission.sbatch w5-main
+```
+
+The figure, its values and the simulated cases of the survivor, from the committed files:
+
+```bash
+uv run python -m benchmarks.week5_report
+```

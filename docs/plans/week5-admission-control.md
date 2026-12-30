@@ -254,11 +254,11 @@ two requests could take the last slot.
 
 ## GPU-7: Bring-up and two kill drills
 
-- [ ] **Bring-up:** 40 requests at once with the limit on. vLLM's running + waiting never
+- [x] **Bring-up:** 40 requests at once with the limit on. vLLM's running + waiting never
       passes 18 on either replica.
-- [ ] **Drill 1, Week 2's kill again:** least-request, 4 req/s, no limit. Week 2 had 12
+- [x] **Drill 1, Week 2's kill again:** least-request, 4 req/s, no limit. Week 2 had 12
       responses with `502` and 3 cut streams. Expect 0 and about 3.
-- [ ] **Drill 2, a kill under load:** P2 at 13 req/s, `cost-aware`, limit 18. Expect `429`
+- [x] **Drill 2, a kill under load:** P2 at 13 req/s, `cost-aware`, limit 18. Expect `429`
       for what the survivor cannot take, and first tokens within 1 s for what it accepts
       once its cache has filled.
 
@@ -272,12 +272,18 @@ two requests could take the last slot.
 
 14 runs, about one hour with bring-up, going by Week 4's run times.
 
-- [ ] Every run: caches reset, ledger 0 before and after, no health transitions, client and
+- [x] Every run: caches reset, ledger 0 before and after, no health transitions, client and
       gateway rejections equal.
-- [ ] Sanitize and commit the evidence. Read the `errors` entries first.
-- [ ] `docs/reports/05-admission-control.md`: the rule, predictions, results per round,
+- [ ] Sanitize and commit the evidence. Read the `errors` entries first. (Only summaries
+      so far. Missing: per-request results, route samples and snapshots, drill tables.)
+- [x] `docs/reports/05-admission-control.md`: the rule, predictions, results per round,
       drills, limits, reproduction. One figure: requests in time, late and rejected, as
       shares of what was sent.
+
+**Gate passed (December 29):** [Report 05](../reports/05-admission-control.md). 14 of 14 runs
+valid, and no `502` in either drill. Drill 2 went differently than expected above: the
+survivor rejected about half of the requests, not a quarter, because the plan forgot that
+half of the cache is lost with a replica.
 
 **How to read it.** Rejecting work always makes the rest look faster. So a rejection counts
 as a miss in goodput, and no latency is shown without the share rejected beside it.
