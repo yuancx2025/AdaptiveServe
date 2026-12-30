@@ -44,6 +44,8 @@ jobs:
       - run: make observe-test
       - run: make observe
       - run: make observe-check
+      # Again with a limit: without one, its line in panel 4 has nothing to show.
+      - run: MAX_IN_FLIGHT=18 make observe observe-check
       - if: failure()
         run: docker compose -f deploy/compose/compose.yaml logs --tail 50
       - if: always()

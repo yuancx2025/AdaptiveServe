@@ -93,7 +93,7 @@ predictions committed first).** No improvement is required.
 - [x] Two kill drills on real vLLM: zero new 502s; the loaded survivor rejected more than predicted ([Report 05](docs/reports/05-admission-control.md#gpu-7--reliability))
 - [x] Limit on and off on two GPUs: 14/14 valid matrix runs, [Report 05](docs/reports/05-admission-control.md) ([GPU-7 evidence](experiments/raw/week5-gpu7/), [GPU-8 evidence](experiments/raw/week5-gpu8/))
 - [ ] Per-request evidence of the GPU runs, sanitized and committed
-- [ ] Rejections, the limit and retries on the dashboard
+- [x] Rejections, the limit and retries on the dashboard ([runbook](docs/runbook.md))
 
 **Gate passed.** Under overload (P2 at 24 req/s), 90% of the requests sent after the warm-up
 were in time with a limit of 18, and none without it. At normal load both were the same. Killing
@@ -115,11 +115,11 @@ faults can be named from the dashboard alone.** No GPU needed.
 - [x] Mock worker with vLLM's slots, queue, prefill and inter-token metrics
 - [x] Compose stack: two mocks, gateway, load, Prometheus, Grafana (`make observe`)
 - [x] Dashboard of 13 panels, tested against a real vLLM 0.34.0 scrape and with known answers
-- [x] Six fault drills, each checked automatically (`deploy/compose/drill.py check`)
+- [x] Seven fault drills, each checked automatically (`deploy/compose/drill.py check`)
 - [x] Week 4's GPU run replayed on the dashboard (`make observe-replay`)
 - [ ] Five blind draws named from the dashboard alone (`drill.py blind`)
 - [ ] Prometheus inside a real Slurm job (written and tested in a container, not on the cluster)
-- [ ] After Week 5: rejections, the limit, `spill` and retries on the dashboard
+- [x] After Week 5: rejections, the limit, `spill` and retries on the dashboard
 
 ## Architecture boundary
 

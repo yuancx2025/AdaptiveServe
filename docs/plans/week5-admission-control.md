@@ -292,12 +292,14 @@ as a miss in goodput, and no latency is shown without the share rejected beside 
 
 PR #23 already has the dashboard. It lists what Week 5 has to add:
 
-- [ ] `adaptiveserve_worker_limit` and the limit's line in panel 4 (replica load).
-- [ ] `adaptiveserve_retries_total` and the retry share in panel 11.
-- [ ] `rejected` as its own band in panel 1, instead of "not served".
-- [ ] `rejected`, `spill` and `retry` appear as outcomes and reasons without a change.
-      Check that they do.
-- [ ] Run the overload drill with and without the limit, and take one screenshot of each.
+- [x] `adaptiveserve_worker_limit` and the limit's line in panel 4 (replica load).
+- [x] `adaptiveserve_retries_total` and the retries in panel 11, by the replica that
+      failed. As requests per second and not as a share: a share needs a second axis.
+- [x] `rejected` as its own band in panel 1, instead of "not served".
+- [x] `rejected`, `spill` and `retry` appear as outcomes and reasons without a change.
+      They do. `spill` and `retry` still needed a color.
+- [x] Run the overload drill with and without the limit, and take one screenshot of each
+      ([runbook](../runbook.md#practice), mock workers).
 
 ---
 

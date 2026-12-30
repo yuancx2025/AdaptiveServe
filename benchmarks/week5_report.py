@@ -39,7 +39,8 @@ LOADS = {  # in the order of the figure
     "P2_limit-{}_rate13": "P2 at 13 req/s: normal load (one round)",
 }
 ARMS = {"off": "No limit", "on": f"Limit {LIMIT}"}
-# The dashboard's colors for the same three things (deploy/compose/grafana/dashboard.py).
+# In time and late have the dashboard's colors (deploy/compose/grafana/dashboard.py).
+# Its pale blue for rejected is made for a dark page.
 PARTS = {
     "in_time": ("In time: both targets met", "#338ced"),
     "late": ("Answered, but a target missed", "#d28e05"),

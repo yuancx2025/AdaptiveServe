@@ -1,4 +1,4 @@
-"""Breaks the running stack in one of six known ways, and repairs it
+"""Breaks the running stack in one of seven known ways, and repairs it
 (`make observe` first).
 
     python deploy/compose/drill.py run replica-dies     # break, wait for Enter, repair
@@ -168,6 +168,18 @@ FAULTS = {
             Sign("panel 5: queue dominates", lambda: one("5", "queue") > 3 * one("5", "prefill")),
         ],
     ),
+    "overload-limited": Fault(
+        "the same traffic, and the gateway gives each replica at most 18 requests",
+        lambda: restart("gateway", "load", RATE="48", MAX_IN_FLIGHT="18"),
+        [
+            Sign("panel 1: far more rejected than late", lambda: one("1 ", "rejected") > 3 * one("1 ", "late")),
+            Sign("panel 1: requests still answered in time", lambda: one("1 ", "in time") > 10),
+            Sign("panel 1: nothing failed", lambda: one("1 ", "failed") == 0),
+            Sign("panel 2: p95 of the first token under 1 s", lambda: one("2 ", "p95") < 1),
+            Sign("panel 4: both replicas near the limit, none over", lambda: all(14 <= held(r) <= 18 for r in (A, B))),
+            Sign("within SLO under 95%: a rejection is a miss", lambda: one("Within SLO", "within SLO") < 0.95),
+        ],
+    ),
     # Slow, but with room to spare: at 5 times the delay and the usual rate its
     # slots fill up within a minute, and it looks like an overload.
     "slow-replica": Fault(
@@ -220,6 +232,11 @@ def running(replica: str) -> float:
 
 def waiting(replica: str) -> float:
     return ask("4a" if replica == A else "4b", "waiting").get(replica, math.nan)
+
+
+def held(replica: str) -> float:
+    """Requests the gateway has at this replica."""
+    return ask("4a" if replica == A else "4b", "in flight (gateway)").get(replica, math.nan)
 
 
 def wait_for(signs: list[Sign], limit: float) -> tuple[str, list[str]]:

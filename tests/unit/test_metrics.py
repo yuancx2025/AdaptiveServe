@@ -148,6 +148,33 @@ def test_worker_state_is_read_when_prometheus_asks() -> None:
     }
 
 
+def test_the_limit_is_exported_and_0_means_none() -> None:
+    r = router("cost-aware")
+    assert scrape(Metrics(r)).by("adaptiveserve_worker_limit", "worker") == {}
+    assert scrape(Metrics(r)).values("adaptiveserve_worker_limit", "worker") == {"a", "b"}, "at 0, not missing"
+    assert scrape(Metrics(r)).values("adaptiveserve_info", "max_in_flight") == {"none"}
+    limited = Metrics(Router(r.registry, "cost-aware", r.index, max_in_flight=18))
+    assert scrape(limited).by("adaptiveserve_worker_limit", "worker") == {("a",): 18, ("b",): 18}
+    assert scrape(limited).values("adaptiveserve_info", "max_in_flight") == {"18"}
+
+
+def test_retries_are_counted_by_the_worker_that_failed() -> None:
+    r = router("round-robin", index=False)
+    metrics = Metrics(r)
+    rs = begin(r, metrics)  # a, which fails
+    r.release(rs)
+    r.record(rs, Outcome.UPSTREAM_ERROR)
+    rs.first_worker = rs.worker
+    rs.selection = r.pick({"path": rs.path}, b"{}", exclude=("a",))
+    rs.worker = rs.selection.worker
+    metrics.hooks().worker_picked(rs)
+    end(r, metrics, rs, Outcome.OK)
+    got = scrape(metrics)
+    assert got.by("adaptiveserve_retries_total", "first_worker") == {("a",): 1}
+    assert got.values("adaptiveserve_retries_total", "first_worker") == {"a", "b"}
+    assert got.total("adaptiveserve_requests_total") == 1 and got.total("adaptiveserve_attempts_total") == 2
+
+
 def test_first_byte_times_fall_in_the_bucket_that_ends_with_them() -> None:
     """Exactly 1 s is in time: the objective is a bucket bound, and bounds are inclusive."""
     picker = StaticPicker(Worker("a", httpx.URL("http://w")))

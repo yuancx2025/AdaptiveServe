@@ -1,6 +1,6 @@
 # Two mock replicas, the gateway, a load generator, Prometheus and Grafana, on a
 # laptop without a GPU: `make observe`, then http://127.0.0.1:3000. The variables
-# (RATE, POLICY, ITL_B, ...) are what drill.py changes to break it.
+# (RATE, POLICY, MAX_IN_FLIGHT, ITL_B, ...) are what drill.py changes to break it.
 # Everything here is MOCK data. Real replicas run on the cluster (deploy/slurm).
 name: adaptiveserve
 
@@ -36,7 +36,8 @@ services:
     command: [python, -m, gateway, --listen, "0.0.0.0:8080",
       --worker, "replica-a=http://replica-a:8000", --worker, "replica-b=http://replica-b:8000",
       --policy, "${POLICY:-cost-aware}", --prefix-index-bytes, "768000",
-      --cost-queue-weight, "${QUEUE_WEIGHT:-0.1}", --cost-bytes-per-token, "4"]
+      --cost-queue-weight, "${QUEUE_WEIGHT:-0.1}", --cost-bytes-per-token, "4",
+      --max-in-flight, "${MAX_IN_FLIGHT:-0}"]
     # Not on `scrape`: Docker would resolve the replicas' names to that network,
     # and the drill that cuts it would cut their traffic too.
     networks: [serve, view]

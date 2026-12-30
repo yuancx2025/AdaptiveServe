@@ -39,11 +39,12 @@ with queries checked against a real vLLM scrape", and nothing stronger.
 | 3 Harmless | ✅ | 0.10 ms per scrape. No effect on loop delay, `pick()` or CPU beside 64 streams ([0010](../decisions/0010-metrics.md)) |
 | 4 Useful | half | `drill.py check`: all six faults show the expected picture and heal in time. **The five blind draws are yours to do**: `drill.py blind` |
 
-**Because Week 5 has not happened,** `rejected`, the admission limit, `spill`, `retry` and
-the retry counter are not there. New outcomes and reasons appear in the metrics by
-themselves. Week 5 still has to add `adaptiveserve_worker_limit` and
-`adaptiveserve_retries_total`, the limit's line in panel 4, the retry share in panel 11,
-and `rejected` as a band of its own in panel 1 (until then it counts as "not served").
+**Added with Week 5 (December 30):** `rejected`, `spill` and `retry`,
+`adaptiveserve_worker_limit` and `adaptiveserve_retries_total`, the limit's line in panel 4,
+`rejected` as a band of its own in panel 1, and a seventh drill, overload with a limit. Two
+things differ from the design below. Panel 11 shows retries as requests per second by the
+replica that failed, not as a share, because a share needs a second axis. "Policy, limit"
+is one text, from the labels of `adaptiveserve_info`.
 
 **What changed on the way, and why:**
 
@@ -232,17 +233,17 @@ their own, updated in the proxy's hooks that ADR 0002 set aside for this.
 | `adaptiveserve_ttfb_seconds` | histogram | `worker`, `reason` | new, only for `ok` completions and chat |
 | `adaptiveserve_worker_overdue_requests` | gauge | `worker` | new, counted over the open requests at scrape time |
 | `adaptiveserve_unreadable_prompts_total` | counter | – | new, `selection.prompt_bytes == 0` |
-| `adaptiveserve_retries_total` | counter | `first_worker` | new, needs W5-2 |
+| `adaptiveserve_retries_total` | counter | `first_worker` | new, since W5-5 |
 | `adaptiveserve_attempts_total` | counter | `worker`, `outcome` | `WorkerState.outcomes` |
 | `adaptiveserve_worker_up` | gauge | `worker` | `WorkerState.health` |
 | `adaptiveserve_worker_transitions_total` | counter | `worker` | `WorkerState.transitions` |
 | `adaptiveserve_worker_in_flight` | gauge | `worker` | `WorkerState.in_flight` |
 | `adaptiveserve_worker_reserved_tokens` | gauge | `worker`, `kind` | the work ledger |
-| `adaptiveserve_worker_limit` | gauge | `worker` | needs W5-3 |
+| `adaptiveserve_worker_limit` | gauge, 0 without a limit | `worker` | `Router.max_in_flight`, since W5-5 |
 | `adaptiveserve_prompt_bytes_total`, `adaptiveserve_matched_bytes_total` | counter | `worker` | `PrefixIndex` |
 | `adaptiveserve_route_reasons_total` | counter | `worker`, `reason` | `Router._reasons` |
 | `adaptiveserve_ledger_corrections_total` | counter | – | new, in `Registry.release` |
-| `adaptiveserve_info` | gauge, always 1 | `policy` | `Router.name` |
+| `adaptiveserve_info` | gauge, always 1 | `policy`, `max_in_flight` | `Router` |
 | `process_cpu_seconds_total`, `process_start_time_seconds` | – | – | `time.process_time()` |
 
 - **Requests and attempts are different things.** From Week 5 on, a retried request is
@@ -303,9 +304,9 @@ contract test, the exact match between metrics and log, and the blind draws.
 ## W6-0: Buffer, and set the repo to Week 6
 
 - [ ] Finish what is left of Week 5. If GPU-8 slipped, it can run beside this week.
-- [ ] W5-1 to W5-3 are merged. Without them the limit, `rejected`, `spill` and
+- [x] W5-1 to W5-3 are built. Without them the limit, `rejected`, `spill` and
       retries do not exist, and panels 1, 3, 4, 9 and 11 lose those series.
-- [ ] W5-2 gives a pick with an excluded worker the reason `retry`. If W5-2 landed
+- [x] W5-2 gives a pick with an excluded worker the reason `retry`. If W5-2 landed
       without it, W6-2 adds it. `summarize.py` needs no change: it makes a column for
       each reason it finds.
 - [x] Decide on PR #19 before W6-3. It rewrites much of `mockworker/`. (Decided: built from
@@ -392,7 +393,7 @@ load ──► gateway:8080 ──► replica-a:8000, replica-b:8000
       with the same `X-Request-ID` are counted as two.
 - [x] **E2E:** a replica that accepts a request and stays silent shows as overdue after
       1 s, long before the request ends.
-- [ ] **E2E:** a refused first attempt and a good second one: one request, `ok`; two
+- [x] **E2E:** a refused first attempt and a good second one: one request, `ok`; two
       attempts, one per worker; one retry; one route with reason `retry`.
 - [x] **E2E:** 200 mixed requests (ok, chat, cancelled, crashed, 4xx). `/metrics`, the
       request log and `/debug/workers` agree exactly.

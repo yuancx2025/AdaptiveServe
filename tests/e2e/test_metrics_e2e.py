@@ -200,6 +200,7 @@ def test_a_retried_request_is_one_request_and_two_attempts(serve) -> None:
         ("dying", "upstream_error"): 1,
         ("other", "ok"): 2,
     }
+    assert got.by("adaptiveserve_retries_total", "first_worker") == {("dying",): 1}
     reasons = got.by("adaptiveserve_route_reasons_total", "worker", "reason")
     assert reasons == {("dying", "no_match"): 2, ("other", "no_match"): 1, ("other", "retry"): 1}
     first_bytes = got.by("adaptiveserve_ttfb_seconds_count", "worker", "reason")
