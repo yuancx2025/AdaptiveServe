@@ -87,14 +87,26 @@ kill_drill() {
   shift
   route_snapshot "$name-before"
   since=$(date +%s.%3N)
-  mark run_start "$name"
-  bench "$name" "$GW" "$@" &
+  # The client may initialize slowly. Its log, not process launch, starts the timer.
+  : >"$RUN_DIR/results/$name.log"
+  ( export PYTHONUNBUFFERED=1; bench "$name" "$GW" "$@" ) &
   bench_pid=$!
+  if ! wait_bench_start "$name" "$bench_pid"; then
+    kill "$bench_pid" 2>/dev/null || true
+    wait "$bench_pid" || true
+    return 1
+  fi
+  mark run_start "$name"
   sleep "$KILL_AFTER"
+  if ! kill -0 "$bench_pid" 2>/dev/null; then
+    wait "$bench_pid" || true
+    echo "$name: benchmark exited before the scheduled kill" >&2
+    return 1
+  fi
   mark replica_kill replica-b
   stop_replica "$PG_B" "$UUID_B" KILL
   mark replica_gone replica-b
-  wait "$bench_pid" || echo "$name: vllm bench exited nonzero" >&2
+  wait "$bench_pid" || { echo "$name: vllm bench exited nonzero" >&2; return 1; }
   mark run_end "$name"
   route_snapshot "$name-after"
   assert_ledger_zero "routes/$name-after.json"

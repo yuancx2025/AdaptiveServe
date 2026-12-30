@@ -152,6 +152,24 @@ bench() {
   fi
 }
 
+# wait_bench_start: vLLM can spend minutes importing and preparing a dataset.
+# Start drill timing only once its unbuffered client log marks the measured run.
+wait_bench_start() {
+  local name=$1 pid=$2 timeout=${3:-600} start=$SECONDS log="$RUN_DIR/results/$1.log"
+  while kill -0 "$pid" 2>/dev/null; do
+    if grep -Fxq 'Starting main benchmark run...' "$log" 2>/dev/null; then
+      return 0
+    fi
+    if (( SECONDS - start >= timeout )); then
+      echo "$name: benchmark did not start within ${timeout}s" >&2
+      return 1
+    fi
+    sleep 0.1
+  done
+  echo "$name: benchmark exited before traffic started" >&2
+  return 1
+}
+
 # finish: call last. If any run failed, lists them in failed-runs.json (kept
 # by sanitize.py; outside results/ so summarize.py does not read it as a run)
 # and exits 1, so the Slurm job shows FAILED rather than COMPLETED.
