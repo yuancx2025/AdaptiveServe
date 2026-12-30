@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def run_wait(tmp_path: Path, worker: str, timeout: int = 2) -> subprocess.CompletedProcess[str]:
-    script = r'''
+    script = r"""
 export REPO_DIR="$1" RUN_DIR="$2"
 source "$REPO_DIR/deploy/slurm/common.sh"
 mkdir -p "$RUN_DIR/results"
@@ -17,7 +17,7 @@ pid=$!
 trap 'wait "$pid" || true' EXIT
 wait_bench_start fake "$pid" "$4"
 grep -Fxq 'Starting main benchmark run...' "$log"
-'''
+"""
     return subprocess.run(
         ["bash", "-c", script, "test", str(ROOT), str(tmp_path), worker, str(timeout)],
         capture_output=True,
