@@ -70,19 +70,25 @@ class Metrics:
 
     def __init__(self, picker: Router | StaticPicker) -> None:
         if isinstance(picker, Router):
-            self._router, self._policy = picker, picker.name
+            self._router, self._policy, self._limit = picker, picker.name, picker.max_in_flight
             self._worker_ids = [s.worker.id for s in picker.registry.states]
         else:
-            self._router, self._policy = None, "static"
+            self._router, self._policy, self._limit = None, "static", 0
             self._worker_ids = [picker.worker.id]
-        # The policies that read the prefix index always give a reason, the others never do.
-        self._reasons = [str(r) for r in Reason] if self._policy in NEEDS_INDEX else []
+        # The policies that read the prefix index always give a reason, the
+        # others never do. A spill or a retry can happen under every policy.
+        if self._router is None:
+            self._reasons, first_byte_reasons = [], [NO_REASON]
+        elif self._policy in NEEDS_INDEX:
+            self._reasons = first_byte_reasons = [str(r) for r in Reason]
+        else:
+            self._reasons = [str(Reason.SPILL), str(Reason.RETRY)]
+            first_byte_reasons = [NO_REASON, *self._reasons]
         self._requests = Counter({(e, str(o)): 0 for e in (*_ENDPOINTS.values(), OTHER) for o in Outcome})
         self._streams_cut = Counter({str(o): 0 for o in Outcome})
-        self._ttfb = defaultdict(
-            Histogram, {(w, r): Histogram() for w in self._worker_ids for r in self._reasons or [NO_REASON]}
-        )
+        self._ttfb = defaultdict(Histogram, {(w, r): Histogram() for w in self._worker_ids for r in first_byte_reasons})
         self._unreadable_prompts = 0
+        self._retries = Counter(dict.fromkeys(self._worker_ids, 0))  # by the worker that failed
         # Requests that have a worker and have not ended. By identity: a client
         # may send the same request ID twice.
         self._open: dict[int, RequestState] = {}
@@ -93,6 +99,9 @@ class Metrics:
 
     def _picked(self, rs: RequestState) -> None:
         self._open[id(rs)] = rs
+        if rs.first_worker is not None:
+            self._retries[rs.first_worker.id] += 1
+            return  # its prompt was counted at the first attempt
         if rs.selection is not None and rs.selection.prompt_bytes == 0 and rs.path in _ENDPOINTS:
             self._unreadable_prompts += 1
 
@@ -149,8 +158,8 @@ class Metrics:
         yield (
             "adaptiveserve_info",
             "gauge",
-            "Always 1. The label is the routing policy.",
-            [(_braces(policy=self._policy), 1)],
+            "Always 1. The labels are the routing policy and the limit per worker (--max-in-flight).",
+            [(_braces(policy=self._policy, max_in_flight=str(self._limit or "none")), 1)],
         )
         yield (
             "process_cpu_seconds_total",
@@ -209,6 +218,18 @@ class Metrics:
             "gauge",
             "Requests sent to the worker and not finished. Some may be waiting in its queue.",
             each(lambda w: w["in_flight"]),
+        )
+        yield (
+            "adaptiveserve_worker_limit",
+            "gauge",
+            "Most requests the worker may hold (--max-in-flight). 0: no limit.",
+            each(lambda w: self._limit),
+        )
+        yield (
+            "adaptiveserve_retries_total",
+            "counter",
+            "Requests sent to a second worker, by the first one, which failed.",
+            [(_braces(first_worker=w), n) for w, n in self._retries.items()],
         )
         yield (
             "adaptiveserve_worker_reserved_tokens",

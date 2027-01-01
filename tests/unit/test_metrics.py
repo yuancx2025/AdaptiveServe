@@ -108,9 +108,11 @@ def test_every_series_is_there_before_the_first_request(policy: str, index: bool
     assert after.samples.keys() == before.samples.keys()
     assert after.total("adaptiveserve_requests_total") == 6 * len(Outcome)
 
+    # Any routed gateway can retry or spill. Only the policies that read the index give reasons of their own.
+    gateways_own = set() if policy == "static" else {"retry", "spill"}
     reasons = {"affinity", "load", "no_match"} if policy in NEEDS_INDEX else set()
-    assert before.values("adaptiveserve_ttfb_seconds_count", "reason") == (reasons or {"none"})
-    assert before.values("adaptiveserve_route_reasons_total", "reason") == reasons
+    assert before.values("adaptiveserve_ttfb_seconds_count", "reason") == (reasons or {"none"}) | gateways_own
+    assert before.values("adaptiveserve_route_reasons_total", "reason") == (reasons | gateways_own if index else set())
     assert before.values("adaptiveserve_info", "policy") == {policy}
 
 
@@ -169,6 +171,33 @@ def test_matched_bytes_follow_what_the_index_assumes(speculation: str) -> None:
     assert got.total("adaptiveserve_matched_bytes_total") == matches * len(prompt)
     assert got.total("adaptiveserve_route_reasons_total", reason="affinity") == matches
     assert got.total("adaptiveserve_ledger_corrections_total") == 0
+
+
+def test_the_limit_is_exported_and_0_means_none() -> None:
+    r = router("cost-aware")
+    assert scrape(Metrics(r)).by("adaptiveserve_worker_limit", "worker") == {}
+    assert scrape(Metrics(r)).values("adaptiveserve_worker_limit", "worker") == {"a", "b"}, "at 0, not missing"
+    assert scrape(Metrics(r)).values("adaptiveserve_info", "max_in_flight") == {"none"}
+    limited = Metrics(Router(r.registry, "cost-aware", r.index, max_in_flight=18))
+    assert scrape(limited).by("adaptiveserve_worker_limit", "worker") == {("a",): 18, ("b",): 18}
+    assert scrape(limited).values("adaptiveserve_info", "max_in_flight") == {"18"}
+
+
+def test_retries_are_counted_by_the_worker_that_failed() -> None:
+    r = router("round-robin", index=False)
+    metrics = Metrics(r)
+    rs = begin(r, metrics)  # a, which fails
+    r.release(rs)
+    r.record(rs, Outcome.UPSTREAM_ERROR)
+    rs.first_worker = rs.worker
+    rs.selection = r.pick({"path": rs.path}, b"{}", exclude=("a",))
+    rs.worker = rs.selection.worker
+    metrics.hooks().worker_picked(rs)
+    end(r, metrics, rs, Outcome.OK)
+    got = scrape(metrics)
+    assert got.by("adaptiveserve_retries_total", "first_worker") == {("a",): 1}
+    assert got.values("adaptiveserve_retries_total", "first_worker") == {"a", "b"}
+    assert got.total("adaptiveserve_requests_total") == 1 and got.total("adaptiveserve_attempts_total") == 2
 
 
 def test_first_byte_times_fall_in_the_bucket_that_ends_with_them() -> None:

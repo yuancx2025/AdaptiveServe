@@ -464,8 +464,8 @@
     "h": 4
    },
    "type": "stat",
-   "title": "Policy",
-   "description": "Which routing policy is the gateway running?\n\nTrouble: not the one you meant to run.\n\nThis is the last moment of the page's time range (shares cover about 20 s), not an average over it. For a finished run, read panel 1.",
+   "title": "Policy, limit",
+   "description": "Which routing policy is the gateway running, and how many requests may each replica hold?\n\nTrouble: not what you meant to run.\n\nThis is the last moment of the page's time range (shares cover about 20 s), not an average over it. For a finished run, read panel 1.",
    "targets": [
     {
      "refId": "A",
@@ -474,7 +474,7 @@
       "uid": "prometheus"
      },
      "expr": "adaptiveserve_info",
-     "legendFormat": "{{policy}}",
+     "legendFormat": "{{policy}}, limit {{max_in_flight}}",
      "instant": true,
      "range": false
     }
@@ -551,7 +551,7 @@
    },
    "type": "timeseries",
    "title": "1 What happened to requests",
-   "description": "How did the requests that finished end? In time: complete, first token within 1 s.\n\nTrouble: the total stays flat while 'late' grows. Throughput alone would look healthy.",
+   "description": "How did the requests that finished end? In time: complete, first token within 1 s.\n\nTrouble: 'late' grows while the total stays flat, although throughput looks healthy. With a limit, 'rejected' grows instead and 'in time' holds.",
    "targets": [
     {
      "refId": "A",
@@ -577,11 +577,20 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "sum(rate(adaptiveserve_requests_total{endpoint!=\"other\",outcome!~\"ok|bad_request|upstream_4xx|client_cancelled|cancelled\"}[$__rate_interval]))",
-     "legendFormat": "not served"
+     "expr": "sum(rate(adaptiveserve_requests_total{endpoint!=\"other\",outcome=\"rejected\"}[$__rate_interval]))",
+     "legendFormat": "rejected"
     },
     {
      "refId": "D",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(rate(adaptiveserve_requests_total{endpoint!=\"other\",outcome!~\"ok|rejected|bad_request|upstream_4xx|client_cancelled|cancelled\"}[$__rate_interval]))",
+     "legendFormat": "failed"
+    },
+    {
+     "refId": "E",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
@@ -648,7 +657,22 @@
      {
       "matcher": {
        "id": "byName",
-       "options": "not served"
+       "options": "rejected"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#a5d2e1"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "failed"
       },
       "properties": [
        {
@@ -848,7 +872,7 @@
    },
    "type": "timeseries",
    "title": "3 Not served, by reason",
-   "description": "Why did requests not get an answer? Outcomes are the gateway's own (docs/runbook.md lists them).\n\nTrouble: upstream_error is one replica, no_worker is all of them, internal_error is a bug. A 'cut' stream had got its status line, but perhaps no token yet.",
+   "description": "Why did requests not get an answer? Outcomes are the gateway's own (docs/runbook.md lists them).\n\nTrouble: upstream_error is one replica, no_worker is all of them, internal_error is a bug. rejected is the limit doing its work: too much traffic, not a fault. A 'cut' stream had got its status line, but perhaps no token yet.",
    "targets": [
     {
      "refId": "A",
@@ -895,6 +919,21 @@
      }
     },
     "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "rejected"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#a5d2e1"
+        }
+       }
+      ]
+     },
      {
       "matcher": {
        "id": "byName",
@@ -986,7 +1025,7 @@
    },
    "type": "timeseries",
    "title": "4a Load on replica-a",
-   "description": "Is this replica full? Areas: what vLLM runs and what waits. Lines: what the gateway sent and has not finished, and how many of those have waited over 1 s for a first token. Dashed: 16 slots.\n\nTrouble: waiting above 0 for long, or one replica full beside an idle one.",
+   "description": "Is this replica full? Areas: what vLLM runs and what waits. Lines: what the gateway sent and has not finished, and how many of those have waited over 1 s for a first token. Dashed: 16 slots. Dotted: the most the gateway may send (--max-in-flight), if there is a limit.\n\nTrouble: waiting above 0 for long, or one replica full beside an idle one. In flight above the limit is a bug.",
    "targets": [
     {
      "refId": "A",
@@ -1023,6 +1062,15 @@
      },
      "expr": "adaptiveserve_worker_overdue_requests{worker=\"replica-a\"}",
      "legendFormat": "overdue"
+    },
+    {
+     "refId": "E",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "adaptiveserve_worker_limit{worker=\"replica-a\"} > 0",
+     "legendFormat": "limit"
     }
    ],
    "fieldConfig": {
@@ -1146,6 +1194,31 @@
         }
        }
       ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "limit"
+      },
+      "properties": [
+       {
+        "id": "custom.lineStyle",
+        "value": {
+         "fill": "dot",
+         "dash": [
+          2,
+          6
+         ]
+        }
+       },
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#a5d2e1"
+        }
+       }
+      ]
      }
     ]
    },
@@ -1175,7 +1248,7 @@
    },
    "type": "timeseries",
    "title": "4b Load on replica-b",
-   "description": "Is this replica full? Areas: what vLLM runs and what waits. Lines: what the gateway sent and has not finished, and how many of those have waited over 1 s for a first token. Dashed: 16 slots.\n\nTrouble: waiting above 0 for long, or one replica full beside an idle one.",
+   "description": "Is this replica full? Areas: what vLLM runs and what waits. Lines: what the gateway sent and has not finished, and how many of those have waited over 1 s for a first token. Dashed: 16 slots. Dotted: the most the gateway may send (--max-in-flight), if there is a limit.\n\nTrouble: waiting above 0 for long, or one replica full beside an idle one. In flight above the limit is a bug.",
    "targets": [
     {
      "refId": "A",
@@ -1212,6 +1285,15 @@
      },
      "expr": "adaptiveserve_worker_overdue_requests{worker=\"replica-b\"}",
      "legendFormat": "overdue"
+    },
+    {
+     "refId": "E",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "adaptiveserve_worker_limit{worker=\"replica-b\"} > 0",
+     "legendFormat": "limit"
     }
    ],
    "fieldConfig": {
@@ -1332,6 +1414,31 @@
         "value": {
          "mode": "fixed",
          "fixedColor": "#c9184a"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "limit"
+      },
+      "properties": [
+       {
+        "id": "custom.lineStyle",
+        "value": {
+         "fill": "dot",
+         "dash": [
+          2,
+          6
+         ]
+        }
+       },
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#a5d2e1"
         }
        }
       ]
@@ -2080,7 +2187,7 @@
    },
    "type": "timeseries",
    "title": "9 Why each replica was chosen",
-   "description": "Does the policy weigh load, or only follow the cache? Dashed: prompts the index could not read, such as chat. Empty under round robin and least-request, which never give a reason.\n\nTrouble: no 'load' at all while one replica is full.",
+   "description": "Does the policy weigh load, or only follow the cache? Dashed: prompts the index could not read, such as chat. 'spill' and 'retry' are the gateway's: the chosen replica was full, or it failed. Round robin and least-request have no other reasons.\n\nTrouble: no 'load' at all while one replica is full.",
    "targets": [
     {
      "refId": "A",
@@ -2167,6 +2274,36 @@
         "value": {
          "mode": "fixed",
          "fixedColor": "#878787"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "spill"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#a5d2e1"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "retry"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#c9184a"
         }
        }
       ]
@@ -2319,6 +2456,36 @@
         }
        }
       ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "spill"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#a5d2e1"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "retry"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#c9184a"
+        }
+       }
+      ]
      }
     ]
    },
@@ -2348,7 +2515,7 @@
    },
    "type": "timeseries",
    "title": "11 Attempts per replica",
-   "description": "How is traffic split, and does a failing replica still get some? Dashed: attempts that failed.\n\nTrouble: a failing replica that gets more traffic. It looks idle, so load-based policies prefer it.",
+   "description": "How is traffic split, and does a failing replica still get some? Dashed: attempts that failed. Dotted: those sent to the other replica instead, by the replica that failed.\n\nTrouble: a failing replica that gets more traffic. It looks idle, so load-based policies prefer it.",
    "targets": [
     {
      "refId": "A",
@@ -2367,6 +2534,15 @@
      },
      "expr": "sum by (worker) (rate(adaptiveserve_attempts_total{outcome!~\"ok|bad_request|upstream_4xx|client_cancelled|cancelled\"}[$__rate_interval]))",
      "legendFormat": "{{worker}} failed"
+    },
+    {
+     "refId": "C",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum by (first_worker) (rate(adaptiveserve_retries_total[$__rate_interval]))",
+     "legendFormat": "{{first_worker}} retried"
     }
    ],
    "fieldConfig": {
@@ -2436,6 +2612,24 @@
          "fill": "dash",
          "dash": [
           8,
+          6
+         ]
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byRegexp",
+       "options": "/retried$/"
+      },
+      "properties": [
+       {
+        "id": "custom.lineStyle",
+        "value": {
+         "fill": "dot",
+         "dash": [
+          2,
           6
          ]
         }

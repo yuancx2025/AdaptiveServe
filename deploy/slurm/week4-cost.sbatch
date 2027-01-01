@@ -30,18 +30,6 @@ rates_for() {
   [[ -n "$rates" ]] || { echo "No rates for $1" >&2; return 1; }
   echo "$rates"
 }
-w4_gateway() {
-  prefix_gateway "$1" "$2" "$3" --cost-bytes-per-token "$4" \
-    --cost-queue-weight "$COST_ALPHA" --cost-prefill-ms-per-token "$COST_PREFILL_MS" \
-    --cost-decode-ms-per-token "$COST_DECODE_MS" --cost-default-output-tokens 256
-}
-assert_ledger_zero() {
-  python - "$1" <<'PY'
-import json, sys
-for worker in json.load(open(sys.argv[1]))["workers"]:
-    assert worker["in_flight"] == worker["reserved_prefill_tokens"] == worker["reserved_decode_tokens"] == 0, worker["id"]
-PY
-}
 # Validate workload/rate settings before starting engines.
 for W in $WORKLOADS; do
   [[ "$W" == P4 ]] || workload_shape "$W" >/dev/null

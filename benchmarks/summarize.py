@@ -31,6 +31,18 @@ With --expected-runs FILE, require each planned result listed in the job's
 expected-results.csv (name,num_prompts), including its snapshots when --routes
 is used. The plan supplies the prompt count if vLLM omits it.
 
+A gateway with --max-in-flight answers 429 to what does not fit (Week 5). A
+planned run may declare that with a limit in the plan's max_in_flight column.
+Then completed + rejected must equal the plan, the client and the gateway must
+have counted the same number of rejections, and no worker may have held more
+requests than the limit in any one-second sample. Every other failure still
+rejects the run, and so does a 429 in a run without a declared limit.
+
+With --warmup-seconds S, two more columns cover the requests sent S or more
+seconds after the first: slo_share_after, the share of all of them that met both
+SLOs, with a rejected or failed request as a miss, and p95_ttft_after_ms, of those
+that were answered. They need the per-request arrays of --save-detailed.
+
 Runs named drill_* (failure drills) are reported but never rejected. Runs
 named warmup* are left out.
 """
@@ -65,6 +77,14 @@ LENGTH_TOLERANCE = 0.01
 CACHE_TOLERANCE = 0.05
 
 
+# How vLLM's client records a 429: by the reason phrase.
+REJECTED = "Too Many Requests"
+
+
+def client_rejections(data: dict) -> int:
+    return sum(e == REJECTED for e in data.get("errors") or [])
+
+
 def per_request(data: dict, key: str) -> float | None:
     total, completed = data.get(key), data.get("completed")
     if not isinstance(total, int | float) or not completed:
@@ -73,22 +93,24 @@ def per_request(data: dict, key: str) -> float | None:
 
 
 def check(
-    data: dict, expect_output_len: int | None, expected_prompts: int | None = None
+    data: dict, expect_output_len: int | None, expected_prompts: int | None = None, rejected: int = 0
 ) -> tuple[list[str], list[str]]:
-    """Returns (problems, warnings) for one run."""
+    """Returns (problems, warnings) for one run. `rejected` requests are not
+    failures: the plan declared a limit for this run."""
     problems, warnings = [], []
     completed, sent = data.get("completed"), data.get("num_prompts")
     if expected_prompts is not None:
-        if completed != expected_prompts:
-            problems.append(f"expected {expected_prompts} completions, got {completed}")
+        if completed is None or completed + rejected != expected_prompts:
+            also = f" and {rejected} rejections" if rejected else ""
+            problems.append(f"expected {expected_prompts} completions, got {completed}{also}")
         if sent is not None and sent != expected_prompts:
             problems.append(f"expected {expected_prompts} prompts, benchmark reports {sent}")
     elif completed is None or sent is None:
         warnings.append("no completed/num_prompts: completeness not checked")
     elif completed < sent:
         problems.append(f"only {completed} of {sent} requests completed")
-    if data.get("failed"):
-        problems.append(f"{data['failed']} requests failed")
+    if failed := (data.get("failed") or 0) - rejected:
+        problems.append(f"{failed} requests failed")
     if expect_output_len is not None:
         mean_out = per_request(data, "total_output_tokens")
         if mean_out is None:
@@ -124,6 +146,57 @@ def route_check(before: dict, after: dict) -> tuple[dict[str, int], list[str]]:
     if not_ok:
         problems.append("gateway outcomes other than ok: " + ", ".join(f"{k}={v}" for k, v in sorted(not_ok.items())))
     return routed, problems
+
+
+def limit_check(before: dict, after: dict, limit: int, client: int, peaks: dict[str, float]) -> list[str]:
+    """Whether the gateway enforced the limit that the plan declared, and
+    counted the rejections that the client saw."""
+    problems = []
+    start, end = before.get("admission", {}), after.get("admission", {})
+    if end.get("max_in_flight") != limit:
+        problems.append(f"the plan says a limit of {limit}, the gateway had {end.get('max_in_flight')}")
+        return problems
+    counted = end["rejected"] - start.get("rejected", 0)
+    if counted != client:
+        problems.append(f"the gateway rejected {counted} requests, the client saw {client}")
+    for column, most in peaks.items():
+        if most > limit:
+            problems.append(f"{column} was {most:g}, over the limit of {limit}")
+    return problems
+
+
+def percentile(values: list[float], q: float) -> float:
+    """Linear interpolation, as in numpy and so in vLLM's own percentiles."""
+    ordered = sorted(values)
+    at = (len(ordered) - 1) * q / 100
+    low = math.floor(at)
+    high = min(low + 1, len(ordered) - 1)
+    return ordered[low] + (ordered[high] - ordered[low]) * (at - low)
+
+
+def after_warmup(data: dict, seconds: float, ttft_slo_ms: float, tpot_slo_ms: float) -> dict[str, float]:
+    """The requests sent `seconds` or more after the first. The share is over
+    all of them, so turning requests away cannot improve it by itself. A failed
+    request has no first token: vLLM records 0 for it."""
+    first = min(data["start_times"])
+    columns = (data[k] for k in ("start_times", "ttfts", "latencies", "output_lens", "errors"))
+    sent = good = 0
+    ttfts = []
+    for start, ttft, latency, tokens, error in zip(*columns, strict=True):
+        if start - first < seconds:
+            continue
+        sent += 1
+        if error:
+            continue
+        ttfts.append(ttft * 1000)
+        tpot = (latency - ttft) / (tokens - 1) * 1000 if tokens > 1 else 0
+        good += ttft * 1000 <= ttft_slo_ms and tpot <= tpot_slo_ms
+    out: dict[str, float] = {}
+    if sent:
+        out["slo_share_after"] = round(good / sent, 4)
+    if ttfts:
+        out["p95_ttft_after_ms"] = round(percentile(ttfts, 95), 3)
+    return out
 
 
 def cache_check(before: dict, after: dict) -> tuple[dict[str, float], list[str]]:
@@ -188,6 +261,9 @@ def rate_metrics(data: dict, expected_prompts: int | None, offered: float | None
     return [round(value, 6) if value is not None else "" for value in values]
 
 
+IN_FLIGHT = "gw_in_flight"  # reported only for runs with a limit
+
+
 def peak_work(events: Path, samples: Path) -> dict[str, dict[str, float]]:
     """One-second sampled maxima inside each measurement window (not instantaneous peaks)."""
     with events.open(newline="") as f:
@@ -202,7 +278,7 @@ def peak_work(events: Path, samples: Path) -> dict[str, dict[str, float]]:
                 if name not in ends or not begin <= t <= ends[name]:
                     continue
                 peaks = result.setdefault(name, {})
-                for field in ("reserved_prefill_tokens", "reserved_decode_tokens", "running", "waiting"):
+                for field in ("reserved_prefill_tokens", "reserved_decode_tokens", "running", "waiting", IN_FLIGHT):
                     value = row.get(field)
                     if value not in (None, ""):
                         key = f"peak_{field}_{row['worker']}"
@@ -233,6 +309,9 @@ def main() -> None:
     ap.add_argument("--expected-runs", type=Path, help="planned benchmark cells and prompt counts (CSV)")
     ap.add_argument("--events", type=Path, help="measurement windows (events.csv)")
     ap.add_argument("--route-samples", type=Path, help="sampled worker work and engine gauges")
+    ap.add_argument("--warmup-seconds", type=float, help="also report the requests sent this long after the first")
+    ap.add_argument("--slo-ttft-ms", type=float, default=1000)
+    ap.add_argument("--slo-tpot-ms", type=float, default=40)
     args = ap.parse_args()
     if bool(args.events) != bool(args.route_samples):
         ap.error("--events and --route-samples must be used together")
@@ -241,6 +320,7 @@ def main() -> None:
     expected: dict[str, int] = {}
     offered_rates: dict[str, float] = {}
     output_lengths: dict[str, int] = {}
+    limits: dict[str, int] = {}
     if args.expected_runs:
         with args.expected_runs.open(newline="") as f:
             for row in csv.DictReader(f):
@@ -253,6 +333,8 @@ def main() -> None:
                     offered_rates[name] = float(row["offered_rate"])
                 if row.get("expect_output_len"):
                     output_lengths[name] = int(row["expect_output_len"])
+                if row.get("max_in_flight"):
+                    limits[name] = int(row["max_in_flight"])
         if not expected:
             sys.exit(f"no planned runs in {args.expected_runs}")
 
@@ -268,7 +350,9 @@ def main() -> None:
     for f in files:
         data = json.loads(f.read_text())
         expected_prompts = expected.get(f.stem)
-        problems, warnings = check(data, output_lengths.get(f.stem, args.expect_output_len), expected_prompts)
+        limit = limits.get(f.stem)
+        rejected = client_rejections(data) if limit else 0
+        problems, warnings = check(data, output_lengths.get(f.stem, args.expect_output_len), expected_prompts, rejected)
         if f.stem in offered_rates:
             if data.get("request_rate") != offered_rates[f.stem]:
                 problems.append("reported request rate differs from plan")
@@ -280,6 +364,8 @@ def main() -> None:
             problems.append("result was not in the planned matrix")
         routed: dict[str, int] = {}
         cache: dict[str, float] = {}
+        work = peaks.get(f.stem, {})
+        in_flight = {k: work.pop(k) for k in list(work) if IN_FLIGHT in k}
         if args.routes:
             before, after = (args.routes / f"{f.stem}-{side}.json" for side in ("before", "after"))
             if before.exists() and after.exists():
@@ -288,12 +374,18 @@ def main() -> None:
                 problems += route_problems
                 cache, cache_warnings = cache_check(*snapshots)
                 warnings += cache_warnings
-                if expected_prompts is not None and sum(routed.values()) < expected_prompts:
-                    problems.append(f"gateway recorded fewer than {expected_prompts} routed requests")
+                if limit:
+                    problems += limit_check(*snapshots, limit, rejected, in_flight)
+                if expected_prompts is not None and sum(routed.values()) < expected_prompts - rejected:
+                    problems.append(f"gateway recorded fewer than {expected_prompts - rejected} routed requests")
             else:
                 message = "no route snapshots: routing not checked"
                 (warnings if expected_prompts is None else problems).append(message)
-        cache.update(peaks.get(f.stem, {}))
+        cache.update(work)
+        if limit:
+            cache.update({"max_in_flight": limit, "rejected": rejected, **in_flight})
+        if args.warmup_seconds is not None:
+            cache.update(after_warmup(data, args.warmup_seconds, args.slo_ttft_ms, args.slo_tpot_ms))
         runs.append((f.stem, data, routed, cache, problems, warnings))
     worker_ids = list(dict.fromkeys(w for _, _, routed, *_ in runs for w in routed))
     cache_columns = sorted({c for _, _, _, cache, *_ in runs for c in cache})

@@ -95,7 +95,7 @@ def test_the_route_samples_are_copied_and_a_missing_answer_is_not_zero(replay) -
 def test_each_policy_is_shown_only_while_its_gateway_ran(replay) -> None:
     found = series(replay[1])
     for i, policy in enumerate(("round-robin", "cost-aware")):
-        times = [t for t, _ in found[f'adaptiveserve_info{{policy="{policy} (REPLAY)"}}']]
+        times = [t for t, _ in found[f'adaptiveserve_info{{policy="{policy} (REPLAY)",max_in_flight="none"}}']]
         assert (times[0], times[-1]) == (BEGIN + i * 60 + 1, BEGIN + i * 60 + 50)
 
 

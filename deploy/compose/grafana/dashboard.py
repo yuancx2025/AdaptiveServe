@@ -25,6 +25,7 @@ SLOTS = 16  # vLLM's --max-num-seqs in our setup, and the mock's --max-running
 # Checked with a color-blindness validator. Red and orange, the obvious pair for
 # failed and late, are hard to tell apart even with full color vision.
 IN_TIME, LATE, FAILED, NEUTRAL = "#338ced", "#d28e05", "#c9184a", "#878787"
+REJECTED = "#a5d2e1"  # what the limit does: `rejected`, and the route reason `spill`
 REPLICA_COLORS = dict(zip(REPLICAS, ("#9887ef", "#00a888"), strict=True))
 
 Json = dict[str, Any]
@@ -69,6 +70,15 @@ ANSWERED_IN_TIME = f"sum({rate(TTFB + '_bucket', IN_TIME_BUCKET)})"
 ANSWERED = f"sum({rate(TTFB + '_count')})"
 COUNTED = finished(f'!~"{CLIENTS_DOING}"')
 NOT_SERVED = finished(f'!~"ok|{CLIENTS_DOING}"')
+FAILURES = finished(f'!~"ok|rejected|{CLIENTS_DOING}"')
+
+
+# A gateway without a limit exports 0, which would be a line at the bottom.
+LIMIT = "adaptiveserve_worker_limit"
+
+
+def limit(labels: str) -> str:
+    return f"{LIMIT}{{{labels}}} > 0"
 
 
 def query(expr: str, legend: str, **extra: Any) -> Json:
@@ -93,6 +103,7 @@ def style(name: str, *, regex: bool = False, color: str | None = None, **custom:
 
 
 DASHED = {"fill": "dash", "dash": [8, 6]}
+DOTTED = {"fill": "dot", "dash": [2, 6]}
 REPLICA_STYLES = tuple(style(f"^{r}", regex=True, color=c) for r, c in REPLICA_COLORS.items())
 HIDE_ALL_ZERO = {
     "matcher": {"id": "byValue", "options": {"reducer": "allIsZero", "op": "gte", "value": 0}},
@@ -283,13 +294,15 @@ def replica_load(replica: str, letter: str) -> Json:
     return timeseries(
         f"4{letter} Load on {replica}",
         "Is this replica full? Areas: what vLLM runs and what waits. Lines: what the gateway sent and has not "
-        f"finished, and how many of those have waited over 1 s for a first token. Dashed: {SLOTS} slots.",
-        "waiting above 0 for long, or one replica full beside an idle one.",
+        f"finished, and how many of those have waited over 1 s for a first token. Dashed: {SLOTS} slots. "
+        "Dotted: the most the gateway may send (--max-in-flight), if there is a limit.",
+        "waiting above 0 for long, or one replica full beside an idle one. In flight above the limit is a bug.",
         [
             query(f"vllm:num_requests_running{{{one}}}", "running"),
             query(f"vllm:num_requests_waiting{{{one}}}", "waiting"),
             query(f"adaptiveserve_worker_in_flight{{{one}}}", "in flight (gateway)"),
             query(f"adaptiveserve_worker_overdue_requests{{{one}}}", "overdue"),
+            query(limit(one), "limit"),
         ],
         line=SLOTS,
         styles=(
@@ -297,6 +310,7 @@ def replica_load(replica: str, letter: str) -> Json:
             style("waiting", color=LATE, **area),
             style("in flight (gateway)", color="text"),
             style("overdue", color=FAILED),
+            style("limit", color=REJECTED, lineStyle=DOTTED),
         ),
     )
 
@@ -390,10 +404,10 @@ LAYOUT: list[tuple[int, list[tuple[int, Json]]]] = [
             (
                 4,
                 stat(
-                    "Policy",
-                    "Which routing policy is the gateway running?",
-                    "not the one you meant to run.",
-                    [query("adaptiveserve_info", "{{policy}}")],
+                    "Policy, limit",
+                    "Which routing policy is the gateway running, and how many requests may each replica hold?",
+                    "not what you meant to run.",
+                    [query("adaptiveserve_info", "{{policy}}, limit {{max_in_flight}}")],
                     [(None, "text")],
                     text_mode="name",
                 ),
@@ -409,11 +423,13 @@ LAYOUT: list[tuple[int, list[tuple[int, Json]]]] = [
                 timeseries(
                     "1 What happened to requests",
                     "How did the requests that finished end? In time: complete, first token within 1 s.",
-                    "the total stays flat while 'late' grows. Throughput alone would look healthy.",
+                    "'late' grows while the total stays flat, although throughput looks healthy. With a limit, "
+                    "'rejected' grows instead and 'in time' holds.",
                     [
                         query(ANSWERED_IN_TIME, "in time"),
                         query(f"{ANSWERED} - {ANSWERED_IN_TIME}", "late"),
-                        query(NOT_SERVED, "not served"),
+                        query(finished('="rejected"'), "rejected"),
+                        query(FAILURES, "failed"),
                         query(finished(f'=~"{CLIENTS_DOING}"'), "ended by the client"),
                     ],
                     unit="reqps",
@@ -421,7 +437,8 @@ LAYOUT: list[tuple[int, list[tuple[int, Json]]]] = [
                     styles=(
                         style("in time", color=IN_TIME),
                         style("late", color=LATE),
-                        style("not served", color=FAILED),
+                        style("rejected", color=REJECTED),
+                        style("failed", color=FAILED),
                         style("ended by the client", color=NEUTRAL),
                     ),
                 ),
@@ -453,6 +470,7 @@ LAYOUT: list[tuple[int, list[tuple[int, Json]]]] = [
                     "3 Not served, by reason",
                     "Why did requests not get an answer? Outcomes are the gateway's own (docs/runbook.md lists them).",
                     "upstream_error is one replica, no_worker is all of them, internal_error is a bug. "
+                    "rejected is the limit doing its work: too much traffic, not a fault. "
                     "A 'cut' stream had got its status line, but perhaps no token yet.",
                     [
                         query(
@@ -468,7 +486,11 @@ LAYOUT: list[tuple[int, list[tuple[int, Json]]]] = [
                     ],
                     unit="reqps",
                     axisSoftMax=1,
-                    styles=(style("cut mid-stream", color=FAILED, lineStyle=DASHED), HIDE_ALL_ZERO),
+                    styles=(
+                        style("rejected", color=REJECTED),
+                        style("cut mid-stream", color=FAILED, lineStyle=DASHED),
+                        HIDE_ALL_ZERO,
+                    ),
                 ),
             ),
         ],
@@ -551,7 +573,8 @@ LAYOUT: list[tuple[int, list[tuple[int, Json]]]] = [
                 timeseries(
                     "9 Why each replica was chosen",
                     "Does the policy weigh load, or only follow the cache? Dashed: prompts the index could not read, "
-                    "such as chat. Empty under round robin and least-request, which never give a reason.",
+                    "such as chat. 'spill' and 'retry' are the gateway's: the chosen replica was full, or it failed. "
+                    "Round robin and least-request have no other reasons.",
                     "no 'load' at all while one replica is full.",
                     [
                         query(f"sum by (reason) ({rate('adaptiveserve_route_reasons_total')})", "{{reason}}"),
@@ -563,6 +586,8 @@ LAYOUT: list[tuple[int, list[tuple[int, Json]]]] = [
                         style("affinity", color=IN_TIME),
                         style("load", color=LATE),
                         style("no_match", color=NEUTRAL),
+                        style("spill", color=REJECTED),
+                        style("retry", color=FAILED),
                         style(
                             "unreadable prompt",
                             color=FAILED,
@@ -588,6 +613,8 @@ LAYOUT: list[tuple[int, list[tuple[int, Json]]]] = [
                         style("affinity", color=IN_TIME),
                         style("load", color=LATE),
                         style("no_match", color=NEUTRAL),
+                        style("spill", color=REJECTED),
+                        style("retry", color=FAILED),
                     ),
                 ),
             ),
@@ -595,7 +622,8 @@ LAYOUT: list[tuple[int, list[tuple[int, Json]]]] = [
                 6,
                 timeseries(
                     "11 Attempts per replica",
-                    "How is traffic split, and does a failing replica still get some? Dashed: attempts that failed.",
+                    "How is traffic split, and does a failing replica still get some? Dashed: attempts that failed. "
+                    "Dotted: those sent to the other replica instead, by the replica that failed.",
                     "a failing replica that gets more traffic. It looks idle, so load-based policies prefer it.",
                     [
                         per_replica(f"sum by (worker) ({rate('adaptiveserve_attempts_total')})"),
@@ -605,9 +633,17 @@ LAYOUT: list[tuple[int, list[tuple[int, Json]]]] = [
                             + ")",
                             " failed",
                         ),
+                        query(
+                            f"sum by (first_worker) ({rate('adaptiveserve_retries_total')})",
+                            "{{first_worker}} retried",
+                        ),
                     ],
                     unit="reqps",
-                    styles=(*REPLICA_STYLES, style("failed$", regex=True, lineStyle=DASHED)),
+                    styles=(
+                        *REPLICA_STYLES,
+                        style("failed$", regex=True, lineStyle=DASHED),
+                        style("retried$", regex=True, lineStyle=DOTTED),
+                    ),
                 ),
             ),
         ],

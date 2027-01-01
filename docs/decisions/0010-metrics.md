@@ -68,6 +68,11 @@ No label takes a value from a client: paths become `completions`, `chat` or
 **A metrics hook never raises and never awaits.** `stream_end` runs in the
 proxy's `finally` block, where an exception would lose the request's log line.
 
+**The limit is always exported, as 0 when there is none** (added in Week 5), like every
+other series. The dashboard draws it only above 0, because a line at 0 would read as "no
+request is allowed". Retries are counted by the worker that failed, because that is the one
+to look at.
+
 ## Alternatives
 
 - **A `prometheus_client` collector in the gateway.** Less code to own, but a
