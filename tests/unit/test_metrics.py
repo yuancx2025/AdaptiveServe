@@ -9,7 +9,8 @@ import pytest
 from prometheus_client.parser import text_string_to_metric_families
 
 from gateway.__main__ import parse_worker_id
-from gateway.kvindex import BLOCK_BYTES, PrefixIndex
+from gateway.cacheview import SPECULATIONS, CacheView
+from gateway.kvindex import BLOCK_BYTES
 from gateway.metrics import Metrics
 from gateway.proxy import Outcome, RequestState, StaticPicker, Worker
 from gateway.registry import Registry
@@ -51,11 +52,16 @@ def scrape(metrics: Metrics) -> Scrape:
     return Scrape(metrics.render())
 
 
-def router(policy: str = "prefix-aware", index: bool = True, ids: tuple[str, ...] = ("a", "b")) -> Router:
+def router(
+    policy: str = "prefix-aware",
+    index: bool = True,
+    ids: tuple[str, ...] = ("a", "b"),
+    speculation: str = "lru",
+) -> Router:
     registry = Registry([Worker(i, httpx.URL(f"http://127.0.0.1:{8000 + n}")) for n, i in enumerate(ids)])
     for i in ids:
         registry.record_probe(i, True, "test")
-    return Router(registry, policy, PrefixIndex(ids, 100 * BLOCK_BYTES) if index else None)
+    return Router(registry, policy, CacheView(ids, speculation, 100 * BLOCK_BYTES) if index else None)
 
 
 def begin(
@@ -146,6 +152,25 @@ def test_worker_state_is_read_when_prometheus_asks() -> None:
         ("a", "no_match"): 1,
         ("a", "affinity"): 1,
     }
+
+
+@pytest.mark.parametrize("speculation", SPECULATIONS)
+def test_matched_bytes_follow_what_the_index_assumes(speculation: str) -> None:
+    """The same prompt while the first is still running, and again after both have ended."""
+    r = router("prefix-aware", speculation=speculation)
+    metrics = Metrics(r)
+    prompt = "p" * 2048
+    first = begin(r, metrics, prompt)
+    end(r, metrics, begin(r, metrics, prompt), Outcome.OK)
+    end(r, metrics, first, Outcome.OK)
+    end(r, metrics, begin(r, metrics, prompt), Outcome.OK)
+
+    matches = {"none": 0, "in-flight": 1, "lru": 2}[speculation]
+    got = scrape(metrics)
+    assert got.total("adaptiveserve_prompt_bytes_total") == 3 * len(prompt)
+    assert got.total("adaptiveserve_matched_bytes_total") == matches * len(prompt)
+    assert got.total("adaptiveserve_route_reasons_total", reason="affinity") == matches
+    assert got.total("adaptiveserve_ledger_corrections_total") == 0
 
 
 def test_the_limit_is_exported_and_0_means_none() -> None:

@@ -15,8 +15,9 @@ import httpx
 import pytest
 
 from gateway.app import build_app
+from gateway.cacheview import CacheView
 from gateway.health import HealthMonitor
-from gateway.kvindex import BLOCK_BYTES, PrefixIndex
+from gateway.kvindex import BLOCK_BYTES
 from gateway.metrics import TTFB_SLO, Metrics
 from gateway.proxy import Config, Proxy, StaticPicker, Worker
 from gateway.registry import Registry
@@ -31,7 +32,7 @@ from tests.unit.test_metrics import Scrape
 
 def gateway(serve, policy: str, upstreams: dict[str, str], cfg: Config | None = None) -> str:
     registry = Registry([Worker(i, httpx.URL(u)) for i, u in upstreams.items()])
-    router = Router(registry, policy, PrefixIndex(upstreams, 200 * BLOCK_BYTES))
+    router = Router(registry, policy, CacheView(upstreams, "lru", 200 * BLOCK_BYTES))
     metrics = Metrics(router)
     # Only the probe at startup, so that a busy test machine cannot take a worker out.
     monitor = HealthMonitor(registry, interval=60, timeout=2)

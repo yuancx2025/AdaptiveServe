@@ -7,6 +7,7 @@ from collections import OrderedDict
 
 import pytest
 
+from gateway.cacheview import CacheView
 from gateway.kvindex import (
     BLOCK_BYTES,
     MAX_BODY_BYTES,
@@ -27,12 +28,12 @@ def read(body: bytes, path: str = "/v1/completions") -> Prompt:
     return read_prompt(path, body)
 
 
-def matched(index: PrefixIndex, p: Prompt, worker: str = "a", epoch: int = 0) -> int:
+def matched(index: CacheView, p: Prompt, worker: str = "a", epoch: int = 0) -> int:
     return index.match(worker, epoch, p) // BLOCK_BYTES
 
 
-def index(blocks: int = 100) -> PrefixIndex:
-    return PrefixIndex(["a", "b"], blocks * BLOCK_BYTES)
+def index(blocks: int = 100) -> CacheView:
+    return CacheView(["a", "b"], "lru", blocks * BLOCK_BYTES)
 
 
 def test_match_is_the_shared_leading_blocks() -> None:
@@ -213,7 +214,7 @@ def test_lru_order_and_accounting_match_original_for_every_operation(capacity: i
         while len(reference[w]) > capacity:
             reference[w].popitem(last=False)
         for worker in "ab":
-            assert tuple(ix._workers[worker].blocks) == tuple(reference[worker])
+            assert tuple(ix._assumed._workers[worker].blocks) == tuple(reference[worker])
             assert ix.snapshot(worker) == {
                 "prompt_bytes": totals[worker][0],
                 "matched_bytes": totals[worker][1],

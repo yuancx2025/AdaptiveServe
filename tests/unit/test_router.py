@@ -8,8 +8,9 @@ from collections import Counter
 import httpx
 import pytest
 
+from gateway.cacheview import SPECULATIONS, CacheView
 from gateway.cost import CostModel, Work
-from gateway.kvindex import BLOCK_BYTES, PrefixIndex, Prompt, read_prompt
+from gateway.kvindex import BLOCK_BYTES, Prompt, read_prompt
 from gateway.proxy import Outcome, Rejected, RequestState, Selection, Worker
 from gateway.registry import Registry, WorkerState
 from gateway.router import NEEDS_INDEX, POLICIES, Affinity, Candidate, Router, cost_aware
@@ -32,12 +33,13 @@ def fleet(
     up: tuple[str, ...] | None = None,
     affinity: Affinity | None = None,
     cost: CostModel | None = None,
+    speculation: str = "lru",
     limit: int = 0,
 ) -> Router:
     reg = Registry([Worker(i, httpx.URL(f"http://127.0.0.1:{8000 + n}")) for n, i in enumerate(ids)])
     for i in ids if up is None else up:
         reg.record_probe(i, True, "test")
-    return Router(reg, policy, PrefixIndex(ids, 1000 * BLOCK_BYTES), affinity, cost, max_in_flight=limit)
+    return Router(reg, policy, CacheView(ids, speculation, 1000 * BLOCK_BYTES), affinity, cost, max_in_flight=limit)
 
 
 def body(blocks: str) -> bytes:
@@ -83,6 +85,10 @@ def ledger(router: Router) -> dict[str, tuple[int, int, int]]:
     return {
         s.worker.id: (s.in_flight, s.reserved_prefill_tokens, s.reserved_decode_tokens) for s in router.registry.states
     }
+
+
+def indexed(router: Router) -> dict[str, int]:
+    return {w["id"]: w["prefix"]["indexed_blocks"] for w in router.snapshot()["workers"]}
 
 
 def in_flight(router: Router) -> dict[str, int]:
@@ -162,8 +168,9 @@ def test_policy_that_raises_reserves_nothing() -> None:
 
     r._policy = broken
     with pytest.raises(RuntimeError):
-        r.pick(SCOPE, b"")
+        r.pick(SCOPE, body("pppp"))
     assert ledger(r) == {"a": (0, 0, 0)}
+    assert indexed(r) == {"a": 0}
 
 
 @pytest.mark.parametrize("policy", POLICIES)
@@ -182,8 +189,8 @@ def test_a_retry_goes_to_another_worker_whatever_the_policy_prefers(policy: str)
 
 def everything(r: Router) -> tuple:
     """All the routing state that a request could change, except the count of rejections."""
-    index = {i: (list(w.blocks), w.prompt_bytes, w.matched_bytes) for i, w in r.index._workers.items()}
-    return [{**w} for w in r.snapshot()["workers"]], index, r._last
+    index = {i: list(w.blocks) for i, w in r.index._assumed._workers.items()}
+    return r.snapshot()["workers"], index, r._last
 
 
 def test_a_full_choice_spills_only_to_a_quiet_worker() -> None:
@@ -365,6 +372,80 @@ def test_snapshot_counts_reasons_per_worker() -> None:
     assert [w["prefix"]["reasons"] for w in r.snapshot()["workers"]] == [{"no_match": 1, "affinity": 2}, {}]
 
 
+# --- Speculation: how long a prompt that was sent is assumed to be cached
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_in_flight_prompts_are_forgotten_when_their_requests_end(policy: str) -> None:
+    r = fleet(policy, "a", "b", speculation="in-flight")
+    selections = [pick(r, p) for p in ("pppp1", "pppp2", "qqqq1", "pppp1", "")]
+    assert sum(indexed(r).values()) > 0
+    for s in selections:
+        finish(r, s)
+    assert indexed(r) == {"a": 0, "b": 0}
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_the_in_flight_index_holds_the_prompts_of_running_requests_and_no_others(policy: str) -> None:
+    """Through spills, rejections, retries, and a worker that comes and goes."""
+    rng = random.Random(policy)
+    r = fleet(policy, "a", "b", "c", speculation="in-flight", limit=4, cost=CostModel(queue_weight=0))
+    held: list[Selection] = []
+    seen: Counter[str] = Counter()
+    for step in range(2000):
+        if step % 100 == 0:
+            r.registry.record_probe("c", True, "test")
+        elif step % 100 == 70:
+            r.registry.record_refused("c")
+        x = rng.random()
+        if held and x < 0.4:
+            finish(r, held.pop(rng.randrange(len(held))))
+        else:
+            failed = held.pop(rng.randrange(len(held))) if held and x > 0.9 else None
+            exclude = (failed.worker.id,) if failed else ()
+            got = r.pick(SCOPE, body(rng.choice(["pppp1", "pppp2", "ppqq", "rr"])), exclude)
+            if failed:
+                finish(r, failed)  # like the proxy, which frees the first worker once it has the second
+            if isinstance(got, Selection):
+                held.append(got)
+                seen[str(got.route_reason)] += 1
+            else:
+                seen["rejected"] += 1
+        running = {i: {key for s in held if s.worker.id == i for key in s.prompt.blocks} for i in "abc"}
+        assert indexed(r) == {i: len(keys) for i, keys in running.items()}
+    assert seen["retry"] and seen["rejected"]
+
+
+@pytest.mark.parametrize(
+    ("speculation", "burst", "later"),
+    [
+        ("none", ["no_match"] * 3, "no_match"),  # sees neither the burst nor the past
+        ("in-flight", ["no_match", "affinity", "affinity"], "no_match"),
+        ("lru", ["no_match", "affinity", "affinity"], "affinity"),
+    ],
+)
+def test_speculation_decides_what_routing_can_follow(speculation: str, burst: list[str], later: str) -> None:
+    r = fleet("prefix-aware", "a", "b", speculation=speculation)
+    together = [pick(r, f"pppp{n}") for n in range(3)]
+    assert [s.route_reason for s in together] == burst
+    for s in together:
+        finish(r, s)
+    assert pick(r, "pppp9").route_reason == later
+
+
+@pytest.mark.parametrize("speculation", SPECULATIONS)
+def test_snapshot_shows_the_speculation_setting(speculation: str) -> None:
+    assert fleet("cost-aware", "a", speculation=speculation).snapshot()["index"] == {"speculation": speculation}
+    without = Router(Registry([Worker("a", httpx.URL("http://127.0.0.1:8000"))]), "least-request")
+    assert "index" not in without.snapshot()
+
+
+def test_block_keys_stay_out_of_a_printed_selection() -> None:
+    s = pick(fleet("prefix-aware", "a"), "pppp")
+    assert s.prompt is not None and len(s.prompt.blocks) == 4
+    assert "prompt=" not in repr(s) and repr(s.prompt.blocks[0]) not in repr(s)
+
+
 @pytest.mark.parametrize("kw", [{"load_gap": 0}, {"min_match_bytes": 0}])
 def test_affinity_rejects_bad_settings(kw: dict) -> None:
     with pytest.raises(ValueError, match="at least 1"):
@@ -516,7 +597,7 @@ def test_cost_aware_diverts_from_a_busy_cache_and_returns_when_it_frees() -> Non
 def test_snapshot_and_startup_config_show_each_policys_own_settings() -> None:
     def config(policy: str) -> set[str]:
         snap = fleet(policy, "a").snapshot()
-        return set(snap) - {"policy", "workers"}
+        return set(snap) - {"policy", "workers", "index"}  # the index's setting is not a policy's
 
     assert config("least-request") == config("round-robin") == {"work_estimate"}
     assert config("prefix-aware") == config("prefix-hash") == {"affinity", "work_estimate"}

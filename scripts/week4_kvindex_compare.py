@@ -14,6 +14,7 @@ import random
 import statistics
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -21,6 +22,7 @@ import httpx
 import gateway.kvindex as optimized
 import gateway.router as routing
 from benchmarks.week4_posthoc import percentile
+from gateway.cacheview import CacheView
 from gateway.cost import CostModel
 from gateway.proxy import RequestState, Worker
 from gateway.registry import Registry
@@ -61,14 +63,26 @@ def workloads(trace_path):
     return result
 
 
+def view_of(module, ids):
+    """The gateway's view with the module's index in it. The baseline is older
+    than CacheView, so it lacks the two methods that an LRU has no work for."""
+    index = module.PrefixIndex(ids, 768000)
+    if module is not optimized:
+        index.release = lambda worker_id, prompt: None
+        index.size = lambda worker_id: len(index._workers[worker_id].blocks)
+    view = CacheView(ids, "lru", 768000)
+    view._assumed = index
+    return view, index
+
+
 def drive(module, policy, gap, diagnostics, bodies, expected=None):
     ids = ["replica-a", "replica-b"]
     reg = Registry([Worker(w, httpx.URL("http://" + w)) for w in ids])
     for w in ids:
         reg.record_probe(w, True, "comparison")
-    index = module.PrefixIndex(ids, 768000)
+    view, index = view_of(module, ids)
     router = routing.Router(
-        reg, policy, index, routing.Affinity(gap), CostModel(queue_weight=0.1), benchmark_diagnostics=diagnostics
+        reg, policy, view, routing.Affinity(gap), CostModel(queue_weight=0.1), benchmark_diagnostics=diagnostics
     )
     times, cpu_times, choices, holds = [], [], [], []
     original = routing.read_prompt
@@ -83,9 +97,10 @@ def drive(module, policy, gap, diagnostics, bodies, expected=None):
             assert selection is not None
             times.append((w1 - w0) / 1e6)
             cpu_times.append((c1 - c0) / 1e6)
-            choices.append(selection)
+            # Each module has its own Prompt class. main() compares the keys.
+            choices.append(replace(selection, prompt=None))
             if expected is not None:
-                assert selection == expected[i], (policy, diagnostics, i)
+                assert choices[i] == expected[i], (policy, diagnostics, i)
             holds.append(RequestState("", "POST", "", 0, worker=selection.worker, selection=selection))
             # Fixed bursts/holding pattern for identical stateful routing.
             if i % 12 == 11:
@@ -95,7 +110,7 @@ def drive(module, policy, gap, diagnostics, bodies, expected=None):
         for rs in holds:
             router.release(rs)
         assert all(s.in_flight == s.reserved_prefill_tokens == s.reserved_decode_tokens == 0 for s in reg.states)
-        state = tuple((tuple(index._workers[w].blocks), index.snapshot(w)) for w in ids)
+        state = tuple((tuple(index._workers[w].blocks), view.snapshot(w)) for w in ids)
     finally:
         routing.read_prompt = original
     return (

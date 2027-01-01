@@ -61,6 +61,21 @@ def test_worker_base_path_is_preserved() -> None:
         (["--upstream", "http://127.0.0.1:1", "--prefix-index-bytes", "4096"], "needs --worker"),
         (["--prefix-index-bytes", "4096"], "needs --worker"),
         (["--worker", "a=http://127.0.0.1:1", "--affinity-load-gap", "0"], "must be at least 1"),
+        (["--index-speculation", "in-flight"], "--index-speculation needs --worker"),
+        (["--worker", "a=http://127.0.0.1:1", "--index-speculation", "lru"], "lru needs --prefix-index-bytes"),
+        (
+            ["--worker", "a=http://127.0.0.1:1", "--index-speculation", "in-flight", "--prefix-index-bytes", "4096"],
+            "no effect with --index-speculation in-flight",
+        ),
+        (["--worker", "a=http://127.0.0.1:1", "--index-speculation", "ttl"], "invalid choice"),
+        (
+            ["--worker", "a=http://127.0.0.1:1", "--prefix-index-bytes", "4096", "--benchmark-route-diagnostics"],
+            "exactly two indexed workers",
+        ),
+        (
+            ["--worker", "a=http://127.0.0.1:1", "--worker", "b=http://127.0.0.1:2", "--benchmark-route-diagnostics"],
+            "exactly two indexed workers",
+        ),
         (["--worker", "a=http://127.0.0.1:1", "--max-in-flight", "-1"], "must not be negative"),
         (["--upstream", "http://127.0.0.1:1", "--max-in-flight", "18"], "needs --worker"),
         (["--worker", "a=http://127.0.0.1:1", "--retries", "2"], "invalid choice"),
@@ -123,6 +138,28 @@ def test_startup_log_shows_only_the_settings_the_policy_uses(monkeypatch, caplog
     estimate = fields["cost"] if policy == "cost-aware" else fields["work_estimate"]
     assert estimate["bytes_per_token"] == 7.25
     assert "admission" not in fields and fields["retries"] == 1
+
+
+@pytest.mark.parametrize(
+    ("args", "index"),
+    [
+        (["--prefix-index-bytes", "768000"], {"speculation": "lru"}),  # what job scripts already pass
+        (["--prefix-index-bytes", "768000", "--index-speculation", "lru"], {"speculation": "lru"}),
+        (["--index-speculation", "in-flight"], {"speculation": "in-flight"}),
+        (["--index-speculation", "none"], {"speculation": "none"}),
+        (["--index-speculation", "in-flight", "--benchmark-route-diagnostics"], {"speculation": "in-flight"}),
+    ],
+)
+def test_startup_log_shows_how_the_index_works(monkeypatch, caplog, args, index) -> None:
+    monkeypatch.setattr(gateway_main, "configure_logging", lambda component: None)
+    monkeypatch.setattr(gateway_main.uvicorn, "run", lambda *a, **kw: None)
+    monkeypatch.setattr(sys, "argv", ["gateway", *ROUTED, "--policy", "cost-aware", *args])
+    with caplog.at_level(logging.INFO, logger="gateway"):
+        main()
+    [listening] = [r for r in caplog.records if r.getMessage() == "listening"]
+    fields = listening.fields  # type: ignore[attr-defined]
+    assert fields["index"] == index
+    assert fields.get("prefix_index_bytes") == (768000 if index["speculation"] == "lru" else None)
 
 
 def test_the_limit_and_retries_reach_the_gateway(monkeypatch, caplog) -> None:

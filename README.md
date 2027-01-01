@@ -193,12 +193,18 @@ weighs what the cache saves against each worker's reserved work
 ([0007](docs/decisions/0007-cost-aware-routing.md)); set `--cost-bytes-per-token`
 to the workload's measured value.
 
+`--index-speculation` sets how long the gateway assumes a prompt it sent is
+cached: `lru` (until it would no longer fit, the default with
+`--prefix-index-bytes`), `in-flight` (until its request ends) or `none`. The
+last two take no size and are for experiments
+([plan](docs/plans/kv-indexer.md)).
+
 `--upstream` (one worker, no health checks) and `--worker` (repeatable, with
-`--policy round-robin|least-request|prefix-aware|prefix-hash|cost-aware`, `--affinity-*`, `--cost-*` and
-`--health-*` flags) can't be mixed. With several workers, a request whose worker fails
-before the client got a status line is tried once on another one (`--retries 0` turns
-that off). `--max-in-flight N` limits the requests each worker holds: one that does not
-fit gets a `429` at once ([0009](docs/decisions/0009-admission-control.md)).
+`--policy round-robin|least-request|prefix-aware|prefix-hash|cost-aware`, `--index-speculation`,
+`--affinity-*`, `--cost-*` and `--health-*` flags) can't be mixed. With several workers, a
+request whose worker fails before the client got a status line is tried once on another one
+(`--retries 0` turns that off). `--max-in-flight N` limits the requests each worker holds: one
+that does not fit gets a `429` at once ([0009](docs/decisions/0009-admission-control.md)).
 `/readyz` and `/debug/workers` exist only with `--worker`.
 
 ## Running on the cluster
@@ -221,7 +227,7 @@ process on one event loop, so that is where its limit shows first.
 |---|---|
 | `gateway/` | `python -m gateway`; `proxy.py`: streaming ASGI copy loop, timeouts, hooks |
 | `gateway/registry.py`, `router.py`, `health.py` | Week 2: worker health and in-flight state, RR / least-request, health probes |
-| `gateway/kvindex.py` | Week 3: which prompt prefixes each worker probably has cached |
+| `gateway/kvindex.py`, `cacheview.py` | Week 3: which prompt prefixes each worker probably has cached; how long to assume so |
 | `gateway/cost.py` | Week 4: each request's estimated work, and the cost-aware score |
 | `gateway/metrics.py` | Week 6: what `GET /metrics` tells Prometheus |
 | `gateway/admission.py` | Week 5: which request fits, and what happens to one that does not |

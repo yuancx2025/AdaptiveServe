@@ -15,7 +15,7 @@ import httpx
 import pytest
 from prometheus_client.parser import text_string_to_metric_families
 
-from gateway.kvindex import PrefixIndex
+from gateway.cacheview import CacheView
 from gateway.metrics import TTFB_SLO, Metrics
 from gateway.proxy import Outcome, Worker
 from gateway.registry import Registry
@@ -50,7 +50,7 @@ def exported(text: str) -> dict[str, set[str]]:
 
 def gateway_metrics() -> dict[str, set[str]]:
     registry = Registry([Worker("replica-a", httpx.URL("http://a")), Worker("replica-b", httpx.URL("http://b"))])
-    router = Router(registry, "cost-aware", PrefixIndex(["replica-a", "replica-b"], 1 << 20))
+    router = Router(registry, "cost-aware", CacheView(["replica-a", "replica-b"], "lru", 1 << 20))
     return exported(Metrics(router).render().decode())
 
 

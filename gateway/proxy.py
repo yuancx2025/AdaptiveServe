@@ -30,7 +30,7 @@ import logging
 import secrets
 import time
 from collections.abc import Awaitable, Callable, Collection, MutableMapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, Protocol
@@ -38,6 +38,7 @@ from typing import Any, Protocol
 import httpx
 
 from gateway.cost import Score, Work
+from gateway.kvindex import Prompt
 
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
@@ -74,7 +75,7 @@ class RouteEvidence:
 @dataclass(frozen=True)
 class Selection:
     """The worker a Picker chose and what it knew when choosing. All but the
-    worker go to the request log."""
+    worker and the prompt go to the request log."""
 
     worker: Worker
     in_flight_at_selection: int | None = None  # its load just before reserving this request
@@ -88,6 +89,9 @@ class Selection:
     work: Work | None = None
     score: Score | None = None  # set by cost-aware routing: the winner's score
     route_evidence: RouteEvidence | None = None  # opt-in, two-replica benchmark
+    # Set by a picker with a prefix index, which gets it back on release.
+    # Never log it: its block keys are derived from the prompt's text.
+    prompt: Prompt | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)

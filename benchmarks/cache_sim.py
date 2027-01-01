@@ -43,8 +43,8 @@ from statistics import mean, median
 import httpx
 
 from benchmarks.prefix_workload import sequence
+from gateway.cacheview import CacheView
 from gateway.cost import CostModel, Work
-from gateway.kvindex import PrefixIndex
 from gateway.proxy import Outcome, Rejected, RequestState, Selection, Worker
 from gateway.registry import Registry
 from gateway.router import POLICIES, USES_COST, Affinity, Router
@@ -187,7 +187,8 @@ def simulate(
     capacity = max(cache_blocks, 1) * 64 * BYTES_PER_TOKEN
     cost = cost or CostModel(bytes_per_token=BYTES_PER_TOKEN)
     affinity = Affinity(load_gap=load_gap)
-    router = Router(registry, policy, PrefixIndex(ids, capacity), affinity, cost, max_in_flight=max_in_flight)
+    view = CacheView(ids, "lru", capacity)
+    router = Router(registry, policy, view, affinity, cost, max_in_flight=max_in_flight)
     engines = {i: Engine(cache_blocks, SLOTS, prefill_ms) for i in ids}
 
     # Events at the same time: arrivals (0) before steps start (1), so requests

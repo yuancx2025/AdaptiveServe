@@ -13,7 +13,7 @@ from benchmarks.cache_sim import shared_prefix_prompts, simulate
 from benchmarks.week4_posthoc import cohort, detailed, percentile, queue_window
 from benchmarks.week4_replay import joined, replay
 from benchmarks.week4_screen import COST, Probe, decide, episodes, trace
-from gateway.kvindex import PrefixIndex
+from gateway.cacheview import CacheView
 from gateway.proxy import RequestState, Worker
 from gateway.registry import Registry
 from gateway.router import Router
@@ -112,7 +112,7 @@ def test_diagnostic_has_no_effect_on_route_and_ledger(policy):
         reg = Registry([Worker(i, httpx.URL(f"http://{i}")) for i in ids])
         for i in ids:
             reg.record_probe(i, True, "test")
-        routers.append(Router(reg, policy, PrefixIndex(ids, 768000), cost=COST, benchmark_diagnostics=diagnostic))
+        routers.append(Router(reg, policy, CacheView(ids, "lru", 768000), cost=COST, benchmark_diagnostics=diagnostic))
     holds = [[], []]
     for n in range(15):
         body = json.dumps({"prompt": "x" * 12288 + str(n), "max_tokens": 64 if n % 2 else 384}).encode()
@@ -162,7 +162,7 @@ def test_replay_and_join_with_mock_transport():
     for w in reg.states:
         reg.record_probe(w.worker.id, True, "test")
     r = Router(
-        reg, "cost-aware", PrefixIndex(["replica-a", "replica-b"], 768000), cost=COST, benchmark_diagnostics=True
+        reg, "cost-aware", CacheView(["replica-a", "replica-b"], "lru", 768000), cost=COST, benchmark_diagnostics=True
     )
     sel = r.pick({"path": "/v1/completions"}, b'{"prompt":"synthetic","max_tokens":64}')
     log = {

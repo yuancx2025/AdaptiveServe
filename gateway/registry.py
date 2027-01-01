@@ -160,7 +160,7 @@ class Registry:
             self._health_changed(ws, Health.UP, time(), "refused")
 
     def _health_changed(self, ws: WorkerState, before: Health, at: float, reason: str) -> None:
-        """Counts and logs a change. The prefix index sees the new count and
+        """Counts and logs a change. An lru prefix index sees the new count and
         forgets the worker's cache, which a restart would have emptied."""
         ws.transitions += 1
         ws.last_transition_at = at

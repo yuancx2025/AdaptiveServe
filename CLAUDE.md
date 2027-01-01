@@ -134,11 +134,14 @@ the README roadmap. Don't build later-week features unless asked.
   Policies know nothing about the limit. There is no queue in the gateway on
   purpose, and a full worker is not an unhealthy one: `/readyz` stays 200.
 
-- **Prefix index** (`gateway/kvindex.py`, ADR 0006). Same ownership as the
-  registry: event loop only, no `await`. `Picker.pick()` records the prompt in
-  the index before it reserves, and the reservation stays last. Reading a
-  prompt never raises and is bounded in size. Never log prompt text or block
-  keys.
+- **Prefix index** (`gateway/kvindex.py`, `gateway/cacheview.py`, ADR 0006).
+  Same ownership as the registry: event loop only, no `await`. The Router
+  reaches it only through `CacheView`. `Picker.pick()` records the prompt
+  right before it reserves, and the reservation stays last. `Router.release`
+  hands back the prompt from the request's own `Selection`, so in-flight keys
+  are removed exactly once; that release never raises. Reading a prompt never
+  raises and is bounded in size. Never log prompt text or block keys, which
+  includes `Selection.prompt`.
 
 ## Data and privacy rules
 
