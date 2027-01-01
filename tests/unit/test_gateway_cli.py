@@ -61,9 +61,12 @@ def test_worker_base_path_is_preserved() -> None:
         (["--upstream", "http://127.0.0.1:1", "--prefix-index-bytes", "4096"], "needs --worker"),
         (["--prefix-index-bytes", "4096"], "needs --worker"),
         (["--worker", "a=http://127.0.0.1:1", "--affinity-load-gap", "0"], "must be at least 1"),
+        (["--worker", "a=http://127.0.0.1:1", "--max-in-flight", "-1"], "must not be negative"),
+        (["--upstream", "http://127.0.0.1:1", "--max-in-flight", "18"], "needs --worker"),
+        (["--worker", "a=http://127.0.0.1:1", "--retries", "2"], "invalid choice"),
     ],
 )
-def test_bad_prefix_settings_exit_before_listening(monkeypatch, capsys, args, problem) -> None:
+def test_bad_routing_settings_exit_before_listening(monkeypatch, capsys, args, problem) -> None:
     monkeypatch.setattr(sys, "argv", ["gateway", *args])
     with pytest.raises(SystemExit) as exc:
         main()
@@ -119,3 +122,19 @@ def test_startup_log_shows_only_the_settings_the_policy_uses(monkeypatch, caplog
     assert {"affinity", "cost", "work_estimate"} & set(fields) == logged
     estimate = fields["cost"] if policy == "cost-aware" else fields["work_estimate"]
     assert estimate["bytes_per_token"] == 7.25
+    assert "admission" not in fields and fields["retries"] == 1
+
+
+def test_the_limit_and_retries_reach_the_gateway(monkeypatch, caplog) -> None:
+    monkeypatch.setattr(gateway_main, "configure_logging", lambda component: None)
+    monkeypatch.setattr(gateway_main.uvicorn, "run", lambda *a, **kw: None)
+    built: list[tuple] = []
+    build_app = gateway_main.build_app
+    monkeypatch.setattr(gateway_main, "build_app", lambda *a: built.append(a) or build_app(*a))
+    monkeypatch.setattr(sys, "argv", ["gateway", *ROUTED, "--max-in-flight", "18", "--retries", "0"])
+    with caplog.at_level(logging.INFO, logger="gateway"):
+        main()
+    [listening] = [r for r in caplog.records if r.getMessage() == "listening"]
+    assert (listening.fields["admission"], listening.fields["retries"]) == ({"max_in_flight": 18}, 0)
+    [(proxy, router, *_)] = built
+    assert (proxy.cfg.retries, router.max_in_flight) == (0, 18)

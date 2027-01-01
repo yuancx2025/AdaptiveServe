@@ -127,7 +127,7 @@ def openmetrics(path: Path) -> Iterator[str]:
         served = [(run.gateway_start, run.end) for run in runs if run.policy == policy]
         up = ((t, 1) for t in ticks if any(start <= t <= end for start, end in served))
         # On the page itself, so that a screenshot says what it is.
-        yield from series("adaptiveserve_info", f'policy="{policy} (REPLAY)"', up)
+        yield from series("adaptiveserve_info", f'policy="{policy} (REPLAY)",max_in_flight="none"', up)
 
     # The runs share one set of counters. In the job each run had its own gateway,
     # and its counters began at 0; rate() reads both the same way.

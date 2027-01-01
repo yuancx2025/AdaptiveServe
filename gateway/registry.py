@@ -139,19 +139,40 @@ class Registry:
             ws.consecutive_failures += 1
             if before is not Health.UP or ws.consecutive_failures >= self.fail_threshold:
                 ws.health = Health.DOWN
-        fields: dict[str, Any] = {
-            "worker": worker_id,
+        if ws.health is not before:
+            self._health_changed(ws, before, ws.last_probe_at, reason)
+        elif not ok and ws.health is Health.UP:
+            fields = {"worker": worker_id, "reason": reason, "consecutive_failures": ws.consecutive_failures}
+            self.log.warning("worker probe failed", extra={"fields": fields})
+
+    def record_refused(self, worker_id: str) -> None:
+        """A request found nothing listening at the worker. Unlike a slow
+        probe that is not ambiguous, so an up worker goes down at once. Waiting
+        for the probes would do harm: a dead worker finishes its requests
+        fastest, so it looks the least busy and least-request keeps choosing
+        it. One good probe brings it back. Never raises: it runs inside a
+        request."""
+        ws = self._by_id.get(worker_id)
+        if ws is None:
+            self.log.error("connection refused by an unknown worker", extra={"fields": {"worker": worker_id}})
+        elif ws.health is Health.UP:
+            ws.health = Health.DOWN
+            self._health_changed(ws, Health.UP, time(), "refused")
+
+    def _health_changed(self, ws: WorkerState, before: Health, at: float, reason: str) -> None:
+        """Counts and logs a change. The prefix index sees the new count and
+        forgets the worker's cache, which a restart would have emptied."""
+        ws.transitions += 1
+        ws.last_transition_at = at
+        fields = {
+            "worker": ws.worker.id,
             "reason": reason,
             "consecutive_failures": ws.consecutive_failures,
+            "from": str(before),
+            "to": str(ws.health),
         }
-        if ws.health is not before:
-            ws.transitions += 1
-            ws.last_transition_at = ws.last_probe_at
-            fields.update({"from": str(before), "to": str(ws.health)})
-            level = logging.WARNING if ws.health is Health.DOWN else logging.INFO
-            self.log.log(level, "worker health changed", extra={"fields": fields})
-        elif not ok and ws.health is Health.UP:
-            self.log.warning("worker probe failed", extra={"fields": fields})
+        level = logging.WARNING if ws.health is Health.DOWN else logging.INFO
+        self.log.log(level, "worker health changed", extra={"fields": fields})
 
     def snapshot(self) -> list[dict[str, Any]]:
         return [

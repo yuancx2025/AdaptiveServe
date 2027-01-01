@@ -14,6 +14,10 @@ Timeout model (docs/decisions/0003-streaming-timeouts.md):
   - a per-write deadline (default 10 s) so a stalled client cannot pin a
     worker slot forever.
 
+A request whose worker fails before the client has been sent a status line gets
+one more attempt, on another worker (_open). After the status line a failure can
+only cut the stream.
+
 Everything runs on one event loop. A hook or helper that blocks stalls every
 stream at once, so hooks must be fast and must never do I/O.
 """
@@ -25,7 +29,7 @@ import http
 import logging
 import secrets
 import time
-from collections.abc import Awaitable, Callable, MutableMapping
+from collections.abc import Awaitable, Callable, Collection, MutableMapping
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from http.cookiejar import CookieJar, DefaultCookiePolicy
@@ -86,32 +90,48 @@ class Selection:
     route_evidence: RouteEvidence | None = None  # opt-in, two-replica benchmark
 
 
+@dataclass(frozen=True)
+class Rejected:
+    """What pick() returns when a worker is up but none has room."""
+
+
 class Picker(Protocol):
     """Chooses a worker for a request: StaticPicker, or gateway.router.Router
     (round-robin, least-request, prefix-aware, cost-aware). Reading the
     prompt and max_tokens is why the already-read body is passed in. All methods run on the event
     loop, so they must be fast and must not block or await.
 
-    pick() returns the selection, or None if no worker is available. A picker that tracks load
+    pick() returns the selection, None if no worker is available, or Rejected
+    if they are full, which reserves nothing. A picker that tracks load
     reserves the worker inside pick(), as its last step: if pick() raises,
-    the proxy answers 503 and calls neither method below.
+    the proxy answers 503 and calls neither method below. On a retry, exclude
+    holds the ID of the worker that failed.
 
-    For every request whose pick() returned a worker (rs.worker is set), the
-    proxy calls each of these exactly once, in this order. Neither may raise.
+    A request can have two attempts, each with a pick() of its own. For every
+    attempt whose pick() returned a worker (rs.worker is set), the proxy calls
+    each of these exactly once, in this order. Neither may raise.
 
     release() frees the worker's slot. It runs when the worker is done with
     the request and before the client can see the end of the response: a
     client may send its next request the moment it does, and that pick must
     not count this one. rs.outcome may still be unset.
 
-    record() counts how the request ended (rs.outcome is set). It runs last,
-    because the final write to the client can still fail."""
+    record() counts how the attempt ended: outcome if the request then went on
+    to another worker, else rs.outcome. For the last attempt it runs last,
+    because the final write to the client can still fail.
 
-    def pick(self, scope: Scope, body: bytes) -> Selection | None: ...
+    refused() may be called at any time in between: nothing listens at the
+    worker's address, so it should get no more requests."""
+
+    def pick(
+        self, scope: Scope, body: bytes, exclude: Collection[str] = frozenset()
+    ) -> Selection | Rejected | None: ...
 
     def release(self, rs: RequestState) -> None: ...
 
-    def record(self, rs: RequestState) -> None: ...
+    def record(self, rs: RequestState, outcome: Outcome | None = None) -> None: ...
+
+    def refused(self, worker: Worker) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -120,13 +140,16 @@ class StaticPicker:
 
     worker: Worker
 
-    def pick(self, scope: Scope, body: bytes) -> Selection:
-        return Selection(self.worker)
+    def pick(self, scope: Scope, body: bytes, exclude: Collection[str] = frozenset()) -> Selection | None:
+        return None if self.worker.id in exclude else Selection(self.worker)
 
     def release(self, rs: RequestState) -> None:
         pass
 
-    def record(self, rs: RequestState) -> None:
+    def record(self, rs: RequestState, outcome: Outcome | None = None) -> None:
+        pass
+
+    def refused(self, worker: Worker) -> None:
         pass
 
 
@@ -140,6 +163,7 @@ class Outcome(StrEnum):
     UPSTREAM_5XX = "upstream_5xx"
     BAD_REQUEST = "bad_request"
     NO_WORKER = "no_worker"
+    REJECTED = "rejected"  # the workers are up, but full: the client should slow down
     CLIENT_CANCELLED = "client_cancelled"
     UPSTREAM_ERROR = "upstream_error"  # transport failure: connect error, reset, protocol error
     UPSTREAM_IDLE = "upstream_idle_timeout"
@@ -158,7 +182,11 @@ class RequestState:
     method: str
     path: str
     start: float
+    # The current attempt's worker. None before the first pick, and when the
+    # first worker failed and no second one could be asked.
     worker: Worker | None = None
+    attempts: int = 0  # workers it was sent to
+    first_worker: Worker | None = None  # the one that failed, once there has been a retry
     first_byte_at: float | None = None  # None if no body byte was ever relayed
     bytes: int = 0
     status: int = 0  # status sent to the client (0 if none was sent)
@@ -168,7 +196,7 @@ class RequestState:
     truncated: bool = False
     err: BaseException | None = None
     selection: Selection | None = None
-    routing_duration_ms: float | None = None
+    routing_duration_ms: float | None = None  # both picks, if there were two
     slot_held: bool = False  # picked a worker whose slot is not released yet
 
 
@@ -181,8 +209,8 @@ class Hooks:
     must not block or await anything.
 
     Lifecycle contract (enforced by tests/unit/test_proxy.py::test_request_lifecycle):
-      - worker_picked runs at most once, and rs.worker is set exactly when it
-        ran.
+      - worker_picked runs once per attempt, so at most twice. On a retry
+        rs.first_worker is already set.
       - stream_end runs exactly once per request, last: after every task and
         upstream response the request opened has finished, after
         Picker.release(), and with rs.outcome set. Hooks are for
@@ -209,6 +237,7 @@ class Config:
     idle_timeout: float = 60.0
     write_timeout: float = 10.0
     dial_timeout: float = 5.0
+    retries: int = 1  # more attempts, each on another worker, before the status line
 
 
 class _BodyTooLarge(Exception):
@@ -221,6 +250,15 @@ class _ClientGone(Exception):
 
 class _ClientWriteError(Exception):
     """Writing to the client failed or missed its per-write deadline."""
+
+
+class _NotPlaced(Exception):
+    """The gateway itself could not give the request to a worker, although one
+    is up. __cause__ is the reason, if it was an error."""
+
+    def __init__(self, status: int, outcome: Outcome) -> None:
+        super().__init__(status, outcome)
+        self.status, self.outcome = status, outcome
 
 
 class Proxy:
@@ -308,8 +346,8 @@ class Proxy:
             self._requests.discard(task)
 
     async def _serve(self, scope: Scope, receive: Receive, send: Send, rs: RequestState) -> None:
-        # The body is read into memory on purpose: Week 3 hashes the prompt
-        # prefix and Week 5 retries on another worker before the first byte.
+        # The body is read into memory on purpose: the prefix index hashes the
+        # prompt, and a retry sends the same body to another worker.
         try:
             async with asyncio.timeout(self.cfg.body_timeout):
                 body = await _read_body(receive, self.cfg.max_body_bytes)
@@ -323,24 +361,15 @@ class Proxy:
             self._mark(rs, Outcome.CLIENT_CANCELLED, e)
             return
 
-        pick_error: Exception | None = None
-        pick_start = time.perf_counter_ns()
         try:
-            selection = self.picker.pick(scope, body)
-        except Exception as error:  # a broken picker fails this request, not the gateway
-            selection = None
-            pick_error = error
-        rs.routing_duration_ms = (time.perf_counter_ns() - pick_start) / 1_000_000
-        if selection is None:
-            # A bug in the policy must not read as "every worker is down".
-            outcome = Outcome.NO_WORKER if pick_error is None else Outcome.INTERNAL_ERROR
-            await self._fail(send, rs, 503, outcome, pick_error)
+            selection = self._pick(scope, body, rs)
+        except _NotPlaced as e:
+            await self._fail(send, rs, e.status, e.outcome, e.__cause__)
             return
-        rs.worker = worker = selection.worker
-        rs.slot_held = True
-        rs.selection = selection
-        if self.hooks.worker_picked:
-            self.hooks.worker_picked(rs)
+        if selection is None:
+            await self._fail(send, rs, 503, Outcome.NO_WORKER, None)
+            return
+        self._begin_attempt(rs, selection)
 
         # Race the relay against the client going away. uvicorn's send() is a
         # silent no-op after a disconnect, so a watcher is the only reliable
@@ -352,7 +381,7 @@ class Proxy:
         # does that at shutdown). It then re-raises the CancelledError. So
         # stream_end, in __call__, always runs after the upstream cleanup.
         async with asyncio.TaskGroup() as tg:
-            relay = tg.create_task(self._relay(scope, send, body, worker, rs))
+            relay = tg.create_task(self._relay(scope, send, body, rs))
             watcher = tg.create_task(_wait_disconnect(receive))
             # Whichever finishes first stops the other.
             relay.add_done_callback(lambda _: watcher.cancel())
@@ -360,17 +389,109 @@ class Proxy:
         if relay.cancelled():
             self._mark(rs, Outcome.CLIENT_CANCELLED, _ClientGone("client disconnected"))
 
-    async def _relay(self, scope: Scope, send: Send, body: bytes, worker: Worker, rs: RequestState) -> None:
-        cap = asyncio.timeout(self.cfg.request_timeout)
+    def _pick(
+        self, scope: Scope, body: bytes, rs: RequestState, exclude: Collection[str] = frozenset()
+    ) -> Selection | None:
+        """Asks the picker for a worker, which it reserves. The caller must
+        begin an attempt with it, or nothing would release it. None if no
+        worker is up."""
+        start = time.perf_counter_ns()
         try:
-            async with cap:
+            picked = self.picker.pick(scope, body, exclude)
+        except Exception as e:  # a broken picker fails this request, not the gateway
+            # Not NO_WORKER: a bug in the policy must not read as "every worker is down".
+            raise _NotPlaced(503, Outcome.INTERNAL_ERROR) from e
+        finally:
+            rs.routing_duration_ms = (rs.routing_duration_ms or 0.0) + (time.perf_counter_ns() - start) / 1_000_000
+        if isinstance(picked, Rejected):
+            raise _NotPlaced(429, Outcome.REJECTED)
+        return picked
+
+    def _begin_attempt(self, rs: RequestState, selection: Selection) -> None:
+        rs.worker, rs.selection, rs.slot_held = selection.worker, selection, True
+        rs.attempts += 1
+        if self.hooks.worker_picked:
+            self.hooks.worker_picked(rs)
+
+    def _give_up_attempt(self, rs: RequestState, outcome: Outcome) -> None:
+        """Ends the first attempt while the request goes on: its worker gets
+        its slot back and the blame, and the request forgets that worker."""
+        self._release(rs)
+        self.picker.record(rs, outcome)
+        rs.first_worker, rs.worker, rs.selection = rs.worker, None, None
+
+    async def _open(self, scope: Scope, body: bytes, rs: RequestState) -> httpx.Response:
+        """Sends the request to its worker and returns the response, of which
+        only the headers have arrived. Until then the client has seen nothing,
+        so a worker that fails here is replaced by another one, if there is
+        one: that is the only place where a retry is safe.
+
+        A 503 counts as a failure. vLLM sends it when its queue is full, before
+        it starts, so that another instance can be asked. Any other status is
+        the worker's answer: even a 500 may be the request's own fault. After a
+        timeout there is no retry either, because the client has waited long
+        enough."""
+        while True:
+            assert rs.worker is not None
+            resp: httpx.Response | None = None
+            error: httpx.HTTPError | None = None
+            try:
                 req = self.client.build_request(
                     scope["method"],
-                    _target_url(worker.url, scope),
+                    _target_url(rs.worker.url, scope),
                     headers=_upstream_headers(scope, rs.id),
                     content=body,
                 )
                 resp = await self.client.send(req, stream=True)
+            except _WORTH_A_RETRY as e:
+                if _refused(e):
+                    self.picker.refused(rs.worker)
+                error = e
+            if resp is not None and resp.status_code != 503:
+                return resp
+            # Outside the except block, or a second failure would carry the
+            # first one as its context, and _refused() would blame the wrong worker.
+            try:
+                again = self._try_elsewhere(scope, body, rs, Outcome.UPSTREAM_ERROR if error else Outcome.UPSTREAM_5XX)
+            except _NotPlaced:
+                if resp is not None:
+                    await resp.aclose()
+                raise
+            if again:
+                if resp is not None:
+                    await resp.aclose()
+            elif error is not None:
+                raise error
+            else:
+                assert resp is not None
+                return resp
+
+    def _try_elsewhere(self, scope: Scope, body: bytes, rs: RequestState, outcome: Outcome) -> bool:
+        """Moves the request to another worker after its first one failed with
+        this outcome. False if that was its last attempt or no other worker is
+        up: the client then gets the failure as it is. Nothing here awaits, so
+        a request that is cancelled holds either the old slot or the new one."""
+        if rs.attempts > self.cfg.retries:
+            return False
+        assert rs.worker is not None
+        try:
+            selection = self._pick(scope, body, rs, exclude=(rs.worker.id,))
+        except _NotPlaced:
+            self._give_up_attempt(rs, outcome)
+            raise
+        if selection is None:
+            return False
+        self._give_up_attempt(rs, outcome)
+        self._begin_attempt(rs, selection)
+        return True
+
+    async def _relay(self, scope: Scope, send: Send, body: bytes, rs: RequestState) -> None:
+        # One cap for both attempts: a retry must not double the longest wait.
+        cap = asyncio.timeout(self.cfg.request_timeout)
+        try:
+            async with cap:
+                resp = await self._open(scope, body, rs)
+                assert rs.worker is not None
                 try:
                     rs.status = resp.status_code
                     await self._send(
@@ -378,7 +499,7 @@ class Proxy:
                         {
                             "type": "http.response.start",
                             "status": resp.status_code,
-                            "headers": _response_headers(resp.headers.raw, rs.id, worker.id),
+                            "headers": _response_headers(resp.headers.raw, rs.id, rs.worker.id),
                         },
                     )
                     # aiter_raw: bytes exactly as the worker sent them, never
@@ -401,6 +522,8 @@ class Proxy:
                     rs.outcome = _relayed_outcome(resp.status_code)
                 finally:
                     await resp.aclose()
+        except _NotPlaced as e:
+            await self._fail(send, rs, e.status, e.outcome, e.__cause__)
         except _ClientWriteError as e:
             self._truncate(rs, Outcome.CLIENT_WRITE, e.__cause__ or e)
         except TimeoutError as e:
@@ -433,7 +556,8 @@ class Proxy:
         self, send: Send, rs: RequestState, status: int, outcome: Outcome, err: BaseException | None
     ) -> None:
         """Handles errors before any status line was sent to the client. The
-        upstream exchange, if there was one, is already closed."""
+        upstream exchange, if there was one, is already closed, and there is no
+        other worker to try."""
         self._release(rs)
         rs.outcome, rs.err, rs.status = outcome, err, status
         text = f"{http.HTTPStatus(status).phrase}\n".encode()
@@ -443,6 +567,8 @@ class Proxy:
             (b"content-length", str(len(text)).encode()),
             (b"x-request-id", rs.id.encode()),
         ]
+        if status == 429:
+            headers.append((b"retry-after", _RETRY_AFTER))
         try:
             await self._send(send, {"type": "http.response.start", "status": status, "headers": headers})
             await self._send(send, {"type": "http.response.body", "body": text, "more_body": False})
@@ -506,6 +632,10 @@ class Proxy:
             fields["policy"] = self.policy
         if rs.worker is not None:
             fields["worker"] = rs.worker.id
+        if rs.attempts:
+            fields["attempts"] = rs.attempts
+        if rs.first_worker is not None:
+            fields["first_worker"] = rs.first_worker.id
         if rs.selection is not None:
             for name in ("in_flight_at_selection", "prompt_bytes", "prefix_matched_bytes", "route_reason"):
                 if (value := getattr(rs.selection, name)) is not None:
@@ -537,6 +667,14 @@ class Proxy:
 # has been idle for 5 s, and a request sent at that moment fails with a 502.
 _KEEPALIVE_EXPIRY = 4.0
 
+# Failures that leave the client with nothing seen, so another worker can take
+# the request: no connection, or one that broke before the worker's headers.
+_WORTH_A_RETRY = (httpx.ConnectTimeout, httpx.NetworkError, httpx.RemoteProtocolError)
+
+# Seconds, sent with a 429. A replica at its limit frees a slot every 0.1 to 0.4 s
+# (Week 4's P2 and P4), so after one second there is room again unless the overload lasts.
+_RETRY_AFTER = b"1"
+
 # How long aclose() waits for in-flight requests. Requests it waits for have
 # normally been cancelled already, so they end within milliseconds; the bound
 # only stops a stuck one from hanging shutdown.
@@ -565,6 +703,25 @@ def _relayed_outcome(status: int) -> Outcome:
     if status >= 400:
         return Outcome.UPSTREAM_4XX
     return Outcome.OK
+
+
+def _refused(err: BaseException | None) -> bool:
+    """Whether a request failed because nothing listens at the worker's
+    address. ConnectError alone does not say so: httpx also raises it when this
+    process has no file descriptors left, and taking that for a dead worker
+    would take every worker out. So look for the operating system's own answer
+    in the causes. A host name with several addresses gives a group with one
+    error per address, and all of them must have refused."""
+    if not isinstance(err, httpx.ConnectError):
+        return False
+    cause: BaseException | None = err
+    while cause is not None:
+        if isinstance(cause, BaseExceptionGroup):
+            return all(isinstance(e, ConnectionRefusedError) for e in cause.exceptions)
+        if isinstance(cause, ConnectionRefusedError):
+            return True
+        cause = cause.__cause__ or cause.__context__
+    return False
 
 
 async def _read_body(receive: Receive, limit: int) -> bytes:
@@ -652,6 +809,7 @@ __all__ = [
     "Outcome",
     "Picker",
     "Proxy",
+    "Rejected",
     "RequestState",
     "StaticPicker",
     "Worker",

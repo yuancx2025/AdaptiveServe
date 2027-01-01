@@ -50,6 +50,10 @@ def answered(in_time: str, total: str) -> Series:
     }
 
 
+def worker_gauge(name: str, worker: str, values: str) -> Series:
+    return {f'{name}{{job="gateway",worker="{worker}"}}': values}
+
+
 def attempts(worker: str, outcome: str, values: str) -> Series:
     return {f'adaptiveserve_attempts_total{{job="gateway",worker="{worker}",outcome="{outcome}"}}': values}
 
@@ -65,7 +69,29 @@ CASES: list[tuple[str, Series, list[tuple[str, str, str, list[tuple[str, float]]
             ("60s", "Not served", "not served", [("{}", 0.2)]),
             ("60s", "1 ", "in time", [("{}", 16)]),
             ("60s", "1 ", "late", [("{}", 0)]),
-            ("60s", "1 ", "not served", [("{}", 4)]),
+            ("60s", "1 ", "failed", [("{}", 4)]),
+        ],
+    ),
+    (
+        "rejected and failed requests are apart in panel 1, and together in the top line",
+        answered("0+50x12", "0+50x12")
+        | requests("ok", "0+50x12")
+        | requests("rejected", "0+40x12")
+        | requests("upstream_error", "0+10x12"),
+        [
+            ("60s", "1 ", "rejected", [("{}", 8)]),
+            ("60s", "1 ", "failed", [("{}", 2)]),
+            ("60s", "Not served", "not served", [("{}", 0.5)]),
+            ("60s", "Within SLO", "within SLO", [("{}", 0.5)]),
+        ],
+    ),
+    (
+        "the limit is a line only if there is one",
+        worker_gauge("adaptiveserve_worker_limit", "replica-a", "18x12")
+        | worker_gauge("adaptiveserve_worker_limit", "replica-b", "0x12"),
+        [
+            ("60s", "4a", "limit", [('adaptiveserve_worker_limit{job="gateway",worker="replica-a"}', 18)]),
+            ("60s", "4b", "limit", []),
         ],
     ),
     (
@@ -120,11 +146,13 @@ CASES: list[tuple[str, Series, list[tuple[str, str, str, list[tuple[str, float]]
         answered("0+50x12", "0+50x12")
         | requests("ok", "0+50x12")
         | attempts("replica-a", "ok", "0+50x12")
-        | attempts("replica-b", "upstream_error", "0+50x12"),
+        | attempts("replica-b", "upstream_error", "0+50x12")
+        | {'adaptiveserve_retries_total{job="gateway",first_worker="replica-b"}': "0+50x12"},
         [
             ("60s", "Within SLO", "within SLO", [("{}", 1)]),
             ("60s", "11 ", "{{worker}}", [('{worker="replica-a"}', 10), ('{worker="replica-b"}', 10)]),
             ("60s", "11 ", "{{worker}} failed", [('{worker="replica-b"}', 10)]),
+            ("60s", "11 ", "{{first_worker}} retried", [('{first_worker="replica-b"}', 10)]),
         ],
     ),
     (

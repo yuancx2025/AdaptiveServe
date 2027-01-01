@@ -22,15 +22,25 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from functools import partial
 from typing import Any
 
+from gateway.admission import admit
 from gateway.cost import NO_WORK, CostModel
 from gateway.kvindex import BLOCK_BYTES, PrefixIndex, Prompt, read_prompt
-from gateway.proxy import RequestState, RouteCandidateEvidence, RouteEvidence, Scope, Selection
+from gateway.proxy import (
+    Outcome,
+    Rejected,
+    RequestState,
+    RouteCandidateEvidence,
+    RouteEvidence,
+    Scope,
+    Selection,
+    Worker,
+)
 from gateway.registry import Health, Registry, WorkerState
 
 
@@ -38,6 +48,9 @@ class Reason(StrEnum):
     AFFINITY = "affinity"  # sent to where its prefix probably is
     LOAD = "load"  # its prefix is somewhere, but that worker is too busy
     NO_MATCH = "no_match"  # no worker has enough of its prefix
+    # Not the policy's reasons, so any policy can have them:
+    SPILL = "spill"  # the policy's choice was full, and the least busy worker was quiet enough to take it
+    RETRY = "retry"  # the worker chosen first failed, and the policy had to choose without it
 
 
 @dataclass(frozen=True)
@@ -144,6 +157,7 @@ class Router:
         cost: CostModel | None = None,
         *,
         benchmark_diagnostics: bool = False,
+        max_in_flight: int = 0,
     ) -> None:
         if policy not in POLICIES:
             raise ValueError(f"unknown policy {policy!r} (choose from {', '.join(POLICIES)})")
@@ -151,6 +165,10 @@ class Router:
             raise ValueError(f"policy {policy!r} needs a prefix index")
         if benchmark_diagnostics and (index is None or len(registry.states) != 2):
             raise ValueError("benchmark diagnostics require an index and exactly two configured workers")
+        if max_in_flight < 0:
+            raise ValueError(f"max in flight must not be negative, got {max_in_flight}")
+        self.max_in_flight = max_in_flight  # per worker; 0 = no limit
+        self.rejected = 0
         self.benchmark_diagnostics = benchmark_diagnostics
         self._diagnostic_min_match = (affinity or Affinity()).min_match_bytes
         self.registry = registry
@@ -168,13 +186,17 @@ class Router:
         self._last = -1  # index in registry.states of the last worker picked
         self._reasons = {s.worker.id: Counter[str]() for s in registry.states}
 
-    def pick(self, scope: Scope, body: bytes) -> Selection | None:
+    def pick(self, scope: Scope, body: bytes, exclude: Collection[str] = frozenset()) -> Selection | Rejected | None:
         states = self.registry.states
         n = len(states)
         rotated = (states[(self._last + 1 + i) % n] for i in range(n))
-        up = [s for s in rotated if s.health is Health.UP]
+        up = [s for s in rotated if s.health is Health.UP and s.worker.id not in exclude]
         if not up:
             return None
+        if self.max_in_flight and all(s.in_flight >= self.max_in_flight for s in up):
+            # Whatever the policy says. Not reading the prompt first makes a
+            # rejection cheapest when there are the most of them.
+            return self._reject()
         # Without an index the prompt is still read, for its size and
         # max_tokens (the work estimate), but not cut into block keys.
         prompt = read_prompt(scope.get("path", ""), body, index=self.index is not None)
@@ -183,6 +205,14 @@ class Router:
         else:
             candidates = [Candidate(s, self.index.match(s.worker.id, s.transitions, prompt)) for s in up]
         chosen, reason = self._policy(candidates, prompt)
+        if self.max_in_flight:
+            admitted = admit(candidates.index(chosen), [c.state.in_flight for c in candidates], self.max_in_flight)
+            if admitted is None:
+                return self._reject()
+            if candidates[admitted] is not chosen:
+                chosen, reason = candidates[admitted], Reason.SPILL
+        if exclude:
+            reason = Reason.RETRY  # with one worker left, the policy's own reason would say nothing
         ws = chosen.state
         work = self.cost.estimate(prompt, chosen.matched_bytes)
         selection = Selection(ws.worker, ws.in_flight, route_reason=reason, work=work)
@@ -224,6 +254,10 @@ class Router:
         self.registry.reserve(ws, work)  # last: nothing after it can fail
         return selection
 
+    def _reject(self) -> Rejected:
+        self.rejected += 1
+        return Rejected()
+
     def release(self, rs: RequestState) -> None:
         if rs.worker is not None:
             # The work reserved travels with the request, so the release frees
@@ -231,9 +265,12 @@ class Router:
             work = rs.selection.work if rs.selection is not None and rs.selection.work is not None else NO_WORK
             self.registry.release(rs.worker.id, work)
 
-    def record(self, rs: RequestState) -> None:
+    def record(self, rs: RequestState, outcome: Outcome | None = None) -> None:
         if rs.worker is not None:
-            self.registry.record_outcome(rs.worker.id, rs.outcome)
+            self.registry.record_outcome(rs.worker.id, outcome or rs.outcome)
+
+    def refused(self, worker: Worker) -> None:
+        self.registry.record_refused(worker.id)
 
     def snapshot(self) -> dict[str, Any]:
         """What /debug/workers shows."""
@@ -241,16 +278,23 @@ class Router:
         if self.index is not None:
             for w in workers:
                 w["prefix"] = {**self.index.snapshot(w["id"]), "reasons": dict(self._reasons[w["id"]])}
-        return {"policy": self.name, **self.config(), "workers": workers}
+        config = self.config()
+        if self.max_in_flight:
+            config["admission"]["rejected"] = self.rejected
+        return {"policy": self.name, **config, "workers": workers}
 
     def config(self) -> dict[str, Any]:
         """The routing settings that apply to this policy, for the startup
         log and /debug/workers: prefix policies show `affinity`, cost-aware
         shows its whole `cost` model, and the rest the two settings of the
-        work estimate that their ledger uses."""
-        if self.name in USES_COST:
-            return {"cost": asdict(self.cost)}
+        work estimate that their ledger uses. `admission` is there only with a
+        limit."""
         config: dict[str, Any] = {}
+        if self.max_in_flight:
+            config["admission"] = {"max_in_flight": self.max_in_flight}
+        if self.name in USES_COST:
+            config["cost"] = asdict(self.cost)
+            return config
         if self.affinity is not None:
             config["affinity"] = asdict(self.affinity)
         config["work_estimate"] = {

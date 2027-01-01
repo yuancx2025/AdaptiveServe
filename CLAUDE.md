@@ -15,14 +15,15 @@ The gateway moved from Go to Python on Dec 6, 2026
 (docs/decisions/0004-python-gateway.md). The Go version is the tag
 `go-gateway-v0.1`.
 
-Current week: **Week 6**, pulled ahead of Week 5 on Dec 23 because the cluster's
-GPUs are unreachable. Gate: `make observe` starts the whole mock stack with its
-dashboard; `/metrics` agrees exactly with the request log and `/debug/workers`;
-scraping does not disturb the streams; and faults can be named from the dashboard
-alone. The plan is docs/plans/week6-observability.md. Week 5 (admission control
-and retries, still a draft plan) comes next: `rejected`, the limit, `spill` and
-retries do not exist yet. Weeks 7 and 8 are in the README roadmap. Don't build
-later-week features unless asked.
+Current week: **Week 5** (gate: a dead replica costs only the streams it had
+already started, with one retry on the other replica and never after the status
+line; no replica holds more requests than `--max-in-flight`, and what does not fit
+gets a `429` at once; `cost-aware` compared with and without the limit on two GPUs,
+on P2 and P4, with identical prompts and arrival times and predictions committed
+first). The plan is docs/plans/week5-admission-control.md and the checklist is in
+the README. Most of Week 6 (metrics and the dashboard,
+docs/plans/week6-observability.md) was built first, on Dec 23. Weeks 7 and 8 are in
+the README roadmap. Don't build later-week features unless asked.
 
 ## Commands
 
@@ -81,9 +82,12 @@ later-week features unless asked.
 - **Client cancellation must cancel the upstream request** (tested in
   tests/e2e). uvicorn's `send()` silently does nothing after a disconnect:
   keep the `receive()` watcher. Never swallow `asyncio.CancelledError`.
-- **No retries once bytes are sent.** After the status line is sent, failures
-  can only truncate the stream (return without the final body message). Never
-  retry or restart a stream that has already sent bytes.
+- **No retries after the status line.** Before it, a failed attempt gets one
+  retry on another worker (`Proxy._open`, ADR 0003). After it, failures can only
+  truncate the stream (return without the final body message). The status line
+  goes out before the first token, so "before the first byte" is too late. Between
+  picking the second worker and giving up the first there must be no `await`, or a
+  cancelled request leaks a slot.
 - **Never block the event loop.** Hooks, pickers and anything on the request
   path must be fast and non-blocking: no sync I/O, no `time.sleep`, no heavy
   CPU work. One blocking call stalls every stream; tests fail on any callback
@@ -99,7 +103,9 @@ later-week features unless asked.
   and no `await` anywhere in it (that is what makes it atomic). The proxy
   frees the slot through `Proxy._release()`, once per reservation, before the
   client can see the end of the response; `_finish` catches requests that were
-  cut short. Outcomes are counted separately (`Picker.record`), in `_finish`.
+  cut short. Outcomes are counted separately (`Picker.record`), in `_finish`, or
+  when the first of two attempts ends. A refused connection takes a worker out at
+  once (`Registry.record_refused`), but only a real `ConnectionRefusedError`.
   `Registry.release` never raises: an unknown worker or an underflow is logged
   and clamped. Health changes
   never reset in-flight counts. Registry state is only touched on the event
@@ -120,6 +126,13 @@ later-week features unless asked.
   twice. Labels come from fixed lists, never from the client (no paths, request
   IDs or prompt text). Every series exists at 0 from the start. A renamed metric
   empties a panel without an error: `tests/unit/test_dashboard.py` catches that.
+
+- **Admission limit** (`gateway/admission.py`, ADR 0009), off by default. The check
+  and the reservation are one step inside `Picker.pick()`, without an `await`
+  between them, or two requests could take the last slot. A rejection leaves no
+  trace but its count: no reservation, no index entry, no turn in the rotation.
+  Policies know nothing about the limit. There is no queue in the gateway on
+  purpose, and a full worker is not an unhealthy one: `/readyz` stays 200.
 
 - **Prefix index** (`gateway/kvindex.py`, ADR 0006). Same ownership as the
   registry: event loop only, no `await`. `Picker.pick()` records the prompt in

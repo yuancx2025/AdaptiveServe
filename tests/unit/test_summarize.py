@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from benchmarks.week4_report import after_warmup
+
 SCRIPT = Path(__file__).resolve().parents[2] / "benchmarks" / "summarize.py"
 COMPLETE = {"num_prompts": 20, "completed": 20, "total_input_tokens": 10240, "total_output_tokens": 2560}
 
@@ -242,3 +244,107 @@ def test_open_loop_rejects_wrong_rate_missing_goodput_and_live_reservation(tmp_p
     assert "open-loop run unexpectedly had max_concurrency" in r.stderr
     assert "open-loop run missing request_goodput" in r.stderr
     assert "a reserved_prefill_tokens at the end: 10" in r.stderr
+
+
+# --- Week 5: rejections, and the requests after the warm-up
+
+
+def limited_run(
+    tmp_path: Path,
+    *,
+    rejected: int = 5,
+    broken: int = 0,
+    counted: int | None = None,
+    gateway_limit: int = 18,
+    in_flight: int = 18,
+    declared: str = "18",
+) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
+    """20 requests, of which `rejected` got a 429 and `broken` failed otherwise.
+    The gateway says it rejected `counted` (default: as many as the client saw)."""
+    ok = 20 - rejected - broken
+    errors = [""] * ok + ["Too Many Requests"] * rejected + ["Bad Gateway"] * broken
+    data = {
+        **COMPLETE,
+        "completed": ok,
+        "failed": rejected + broken,
+        "total_output_tokens": ok * 128,
+        "duration": 5,
+        "request_rate": 4,
+        "request_goodput": 2,
+        "errors": errors,
+        "start_times": [100 + i / 4 for i in range(20)],
+    }
+    results = write_runs(tmp_path / "results", cell=data)
+    routes = write_routes(tmp_path, "cell", [worker("a")], [worker("a", ok=ok)])
+    for side, total in (("before", 3), ("after", 3 + (rejected if counted is None else counted))):
+        path = routes / f"cell-{side}.json"
+        snapshot = json.loads(path.read_text())
+        if gateway_limit:
+            snapshot["admission"] = {"max_in_flight": gateway_limit, "rejected": total}
+        path.write_text(json.dumps(snapshot))
+    plan = tmp_path / "expected.csv"
+    plan.write_text(f"name,num_prompts,offered_rate,expect_output_len,max_in_flight\ncell,20,4,128,{declared}\n")
+    events, samples = tmp_path / "events.csv", tmp_path / "route-samples.csv"
+    events.write_text("unix_time,event,detail\n100,run_start,cell\n105,run_end,cell\n")
+    samples.write_text(f"unix_time,worker,gw_in_flight\n99,a,40\n101,a,{in_flight}\n102,a,7\n")
+    r = summarize(
+        results, "--routes", str(routes), "--expected-runs", str(plan), "--events", str(events),
+        "--route-samples", str(samples),
+    )  # fmt: skip
+    return r, next(csv.DictReader(io.StringIO(r.stdout)))
+
+
+def test_declared_rejections_are_a_result_not_a_failure(tmp_path: Path) -> None:
+    r, row = limited_run(tmp_path)
+    assert (r.returncode, r.stderr) == (0, "")
+    assert (row["completed"], row["rejected"], row["max_in_flight"]) == ("15", "5", "18")
+    assert float(row["peak_gw_in_flight_a"]) == 18, "the sample before the run does not count"
+
+
+@pytest.mark.parametrize(
+    ("run", "problem"),
+    [
+        ({"declared": ""}, "expected 20 completions, got 15"),
+        ({"broken": 1}, "1 requests failed"),
+        ({"broken": 1}, "expected 20 completions, got 14 and 5 rejections"),
+        ({"counted": 4}, "the gateway rejected 4 requests, the client saw 5"),
+        ({"rejected": 0, "counted": 2}, "the gateway rejected 2 requests, the client saw 0"),
+        ({"in_flight": 19}, "peak_gw_in_flight_a was 19, over the limit of 18"),
+        ({"gateway_limit": 0}, "the plan says a limit of 18, the gateway had None"),
+        ({"gateway_limit": 20}, "the plan says a limit of 18, the gateway had 20"),
+    ],
+)
+def test_a_limit_does_not_excuse_anything_else(tmp_path: Path, run: dict, problem: str) -> None:
+    r, _ = limited_run(tmp_path, **run)
+    assert r.returncode == 1
+    assert f"INCOMPLETE: cell: {problem}" in r.stderr
+
+
+def test_after_the_warm_up_a_rejection_is_a_miss(tmp_path: Path) -> None:
+    """Six requests, one per second. The first two are cold and slow. Of the
+    other four, one is good, one late, one too slow per token, one rejected."""
+    data = {
+        "num_prompts": 6,
+        "completed": 5,
+        "start_times": [10, 11, 12, 13, 14, 15],
+        "ttfts": [9, 9, 0.5, 1.5, 0.5, 0],
+        "latencies": [10, 10, 1.5, 2.5, 5.5, 0],
+        "output_lens": [101, 101, 101, 101, 101, 0],
+        "errors": ["", "", "", "", "", "Too Many Requests"],
+    }
+    r = summarize(write_runs(tmp_path, cell=data), "--warmup-seconds", "2")
+    row = next(csv.DictReader(io.StringIO(r.stdout)))
+    assert float(row["slo_share_after"]) == 0.25
+    assert float(row["p95_ttft_after_ms"]) == pytest.approx(1400)  # of 500, 1500 and 500
+
+
+def test_the_warm_up_statistics_agree_with_the_week_4_report(tmp_path: Path) -> None:
+    """Written twice, because summarize.py is one file that runs anywhere.
+    This is GPU evidence, on which the two must not differ."""
+    raw = SCRIPT.parents[1] / "experiments/raw/w4-main-principal/results/P2_cost-aware_rate13_r1.json"
+    data = json.loads(raw.read_text())
+    r = summarize(write_runs(tmp_path, cell=data), "--warmup-seconds", "30")
+    row = next(csv.DictReader(io.StringIO(r.stdout)))
+    want = after_warmup(data, 30)
+    assert float(row["slo_share_after"]) * 100 == pytest.approx(want["good_pct"], abs=0.01)
+    assert float(row["p95_ttft_after_ms"]) == pytest.approx(want["p95_ttft_ms"], abs=0.01)

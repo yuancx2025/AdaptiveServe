@@ -4,6 +4,9 @@ A dashboard breaks silently. A renamed metric or a wrong label is an empty
 panel, not an error. This sends every query of the dashboard to the running
 Prometheus and retries until each one has at least one real value (NaN does not
 count), or the time is up.
+
+Without a limit in the gateway, the limit's queries have nothing to show and are
+left out. To check them too: MAX_IN_FLIGHT=18 make observe observe-check
 """
 
 from __future__ import annotations
@@ -11,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import runpy
 import sys
 import time
@@ -36,6 +40,11 @@ def main() -> None:
     start = time.monotonic()
     # Annotations are not checked: they have a value only when something happened.
     left = {(p["title"], t["expr"]): "" for p in DASHBOARD["build"]()["panels"] for t in p["targets"]}
+    # From the variable and not from Prometheus, which may not have scraped a restarted gateway yet.
+    if os.environ.get("MAX_IN_FLIGHT", "0") == "0":
+        for q in [q for q in left if DASHBOARD["LIMIT"] in q[1]]:
+            print(f"skipped  {q[0]}: no limit is set (MAX_IN_FLIGHT)")
+            del left[q]
     total = len(left)
     while left:
         for q in list(left):

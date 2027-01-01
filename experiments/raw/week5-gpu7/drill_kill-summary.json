@@ -1,0 +1,15 @@
+{
+  "requests": 200,
+  "by_status_and_outcome": {
+    "200 ok": 196,
+    "200 upstream_error cut": 4
+  },
+  "answered_by_a_second_worker": 1,
+  "worker_down": [
+    {
+      "worker": "replica-b",
+      "unix_time": 1798598824.42,
+      "reason": "refused"
+    }
+  ]
+}
