@@ -1,0 +1,14 @@
+{
+  "limit": 18,
+  "requests": 40,
+  "accepted": 36,
+  "rejected": 4,
+  "peak_running_plus_waiting": {
+    "replica-a": 18,
+    "replica-b": 18
+  },
+  "peak_in_flight": {
+    "replica-a": 18,
+    "replica-b": 18
+  }
+}

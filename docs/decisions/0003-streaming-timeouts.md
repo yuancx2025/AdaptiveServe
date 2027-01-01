@@ -35,7 +35,8 @@ After the status line is sent, a mid-stream failure can only truncate the
 response. The proxy returns without the final body message, and uvicorn then
 closes the socket. The client sees an incomplete chunked body *and* no
 `data: [DONE]`. That is a stronger signal than the Go version's clean end of
-stream. Retries are only allowed before the first byte (Week 5).
+stream. Retries are only allowed before the status line, which is earlier than
+the first byte (see the amendment).
 
 Client disconnects: uvicorn's `send()` silently does nothing once the client
 is gone, so the proxy runs a watcher on `receive()` for `http.disconnect` and
@@ -53,3 +54,32 @@ its 30 s grace period, runs the lifespan shutdown and exits without waiting for
 them; `Proxy.aclose()`, called from the lifespan shutdown, therefore waits for
 them to end before closing the pool. Without that wait, a cut stream would
 never log its `request finished` line (revised Dec 13, 2026).
+
+## Amendment (Dec 29, 2026): one retry, before the status line
+
+This record first said that retries are safe "before the first byte". That is too
+late. vLLM sends its status line before it has computed the prompt, and the gateway
+passes it on at once, so that a client knows it is connected. From then on the
+client has a `200`, and nothing that follows can take it back.
+
+If an attempt fails before the client was sent a status line, the gateway tries
+once more on another worker (`Proxy._open`, `--retries 0` turns it off):
+
+| What happened | Retry? | Why |
+|---|---|---|
+| No connection, or one that broke before the worker's headers | yes | the client has seen nothing |
+| `503` from the worker | yes | vLLM sends it when its queue is full, before it starts |
+| Any other status, `500` included | no | it is the worker's answer, and may be the request's own fault |
+| Idle timer, request cap | no | the client has waited long enough |
+| Anything after the status line | **never** | the client would get two answers in one |
+
+- Both attempts share one request cap, so a retry cannot double the longest wait.
+- If no other worker is up, the client gets the first failure unchanged.
+- One retry, because there are two workers. More would need a budget: when every
+  worker is failing, retries multiply the load.
+- A request in prefill on a dying worker is lost, although it has produced nothing.
+  Holding the status line back until the first token would save it. It would also
+  send a request that crashes one engine to the next one. In Week 4's cost-aware
+  runs, prefill was 7% of the time a request spent at a worker.
+- A retried request may have cost the first worker some prefill. Completions have no
+  side effects, so that is all it costs.

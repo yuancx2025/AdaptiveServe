@@ -11,7 +11,7 @@ A gateway started with `--index-feed events` listens to the cache events its wor
 - `restarted-worker` starts a new `generation` and forgets the old cache.
 - `lost-events` are fetched from the replay address.
 - `wrong-address` is reported, although replays keep the index right.
-- `shadow-views` log `matched_bytes` and the `worker` the policy would have chosen, and never change the routing.
+- `shadow-views` log `matched_bytes` and the `worker` the request would have gone to (`null` if a request limit would have rejected it), and never change the routing.
 
 ## How to get to it (user POV)
 

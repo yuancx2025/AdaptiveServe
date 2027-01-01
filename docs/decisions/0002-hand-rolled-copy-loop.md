@@ -15,8 +15,8 @@ with no FastAPI or Starlette, exposing hooks at:
 
 | Hook | Used for |
 |---|---|
-| `worker_picked` | in-flight reservation (Week 2), prefix index update (Week 3) |
-| `first_byte` | gateway-side TTFT; the point after which retry is no longer safe (Week 5) |
+| `worker_picked` | once per attempt; the open requests behind `/metrics` (Week 6) |
+| `first_byte` | gateway-side TTFT. Not the limit for a retry: that is the status line, which goes out earlier ([0003](0003-streaming-timeouts.md)) |
 | `stream_end` | release the reservation on every path; latency metrics (Week 6) |
 | `failure` | worker health and error counters (Weeks 2 and 5) |
 
@@ -24,7 +24,8 @@ Hooks are synchronous and run on the event loop. They must be fast and never
 block or do I/O, because a slow hook stalls every stream.
 
 The request body is read into memory (with an 8 MiB cap) so Week 3 can hash
-the prompt prefix and Week 5 can resend it to another worker before the first byte.
+the prompt prefix and Week 5 can resend it to another worker, as long as the client
+has not been sent a status line.
 
 ## Consequences
 

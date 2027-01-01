@@ -205,10 +205,16 @@ def load_run(name: str, folder: Path, tokens: Tokens | None = None) -> Run:
     if not started:
         raise ValueError(f"run {name}: the gateway's log does not begin with its start")
     config = started[0]
+    if "admission" in config:
+        raise ValueError(f"run {name}: the gateway had a request limit, which the replay does not know")
     trace = {row["id"]: row for row in read_rows(folder / "trace.jsonl")}
     routed: dict[str, dict[str, Any]] = {}
     for row in log:
-        if row["msg"] != "request finished" or row.get("worker") is None:
+        if row["msg"] != "request finished":
+            continue
+        if row.get("first_worker") is not None:
+            raise ValueError(f"run {name}: request {row['request_id']} was retried, so record with --retries 0")
+        if row.get("worker") is None:
             continue
         if row.get("routed_at") is None or row.get("released_at") is None:
             raise ValueError(f"run {name}: the gateway's log has no routed_at or released_at")

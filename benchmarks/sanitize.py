@@ -6,6 +6,8 @@ What it does:
     never server logs or slurm-*.out, which contain hostnames and paths;
     never the Prometheus recording (prometheus/), whose blocks have a meta.json;
   * drops JSON keys that can hold prompt or output text and Slurm job IDs;
+  * keeps only the last line of each benchmark error: for a broken connection
+    vLLM's client saves a whole Python traceback, with the cluster's paths;
   * replaces GPU UUIDs with stable per-run aliases for placement evidence;
   * replaces SCRUB_TERMS (from deploy/slurm/site.env or the environment),
     the current username, and home/scratch paths with placeholders;
@@ -35,8 +37,10 @@ PRIVATE_KEYS = {
     "prompt", "prompts", "generated_texts", "texts", "input", "inputs", "output", "outputs", "messages", "job_id",
 }
 GPU_UUID = re.compile(r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
+# A storage directory at any depth, with its parents and the name below it. Not
+# a list of full roots: one directory can have two paths (a symlink and its target).
 PATH_PATTERNS = [
-    re.compile(r"/(?:home|Users|usr/xtmp|scratch|work|tmp)/[A-Za-z0-9._-]+"),
+    re.compile(r"/(?:[A-Za-z0-9._-]+/)*?(?:(?:home|Users|xtmp|scratch|work|tmp)/)+[A-Za-z0-9._-]+"),
 ]
 
 
@@ -65,9 +69,18 @@ def scrub_text(text: str, terms: list[str], gpu_aliases: dict[str, str]) -> str:
     return text
 
 
+def last_line(error):
+    """The exception itself, without the traceback above it."""
+    return error.strip().rpartition("\n")[2] if isinstance(error, str) else error
+
+
 def drop_private_keys(obj):
     if isinstance(obj, dict):
-        return {k: drop_private_keys(v) for k, v in obj.items() if k not in PRIVATE_KEYS}
+        return {
+            k: [last_line(e) for e in v] if k == "errors" and isinstance(v, list) else drop_private_keys(v)
+            for k, v in obj.items()
+            if k not in PRIVATE_KEYS
+        }
     if isinstance(obj, list):
         return [drop_private_keys(v) for v in obj]
     return obj

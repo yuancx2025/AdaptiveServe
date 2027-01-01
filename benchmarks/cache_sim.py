@@ -50,7 +50,7 @@ from benchmarks.prefix_workload import sequence
 from gateway.cacheview import CacheView
 from gateway.cost import CostModel, Work
 from gateway.observed import ObservedIndex
-from gateway.proxy import Outcome, RequestState, Selection, Worker
+from gateway.proxy import Outcome, Rejected, RequestState, Selection, Worker
 from gateway.registry import Registry
 from gateway.router import POLICIES, USES_COST, Affinity, Router
 from mockworker.prefix_cache import BYTES_PER_TOKEN, PrefixCache
@@ -173,6 +173,8 @@ def simulate(
     | None = None,
     on_finished: Callable[[Request], None] | None = None,
     progress_model: str = "frozen",
+    max_in_flight: int = 0,
+    warmup_ms: float = 0.0,
 ) -> dict[str, float]:
     """One run. `output` is every request's output length, or a list with one
     per prompt; it goes in the body as max_tokens, as the benchmark sends it.
@@ -186,7 +188,14 @@ def simulate(
     at a time, each prompt at its own time, or at `arrival_offsets_ms` if given.
     The prompts numbered in `chat` are sent as chat messages, which the index
     cannot read. After `restart_at` requests were sent the gateway restarts:
-    what it guessed is gone, and a feed replays everything."""
+    what it guessed is gone, and a feed replays everything.
+
+    `max_in_flight` is the gateway's limit per worker (0 = none). A rejected
+    request is gone: like the benchmark's, this client does not try again. It
+    counts as a miss in `good_share`, and has no first token. The `_after`
+    results cover the requests sent `warmup_ms` or more after the first."""
+    if max_in_flight and rate is None:
+        raise ValueError("a limit needs a rate: closed-loop clients would send their next request at once")
     if progress_model not in ("frozen", "early_prefill", "decode_decay", "both"):
         raise ValueError("unknown simulation-only progress model")
     if arrival_offsets_ms is not None and (
@@ -214,7 +223,8 @@ def simulate(
     def view() -> CacheView:
         return CacheView(ids, speculation, capacity, observed)
 
-    router = Router(registry, policy, view(), Affinity(load_gap=load_gap), cost)
+    affinity = Affinity(load_gap=load_gap)
+    router = Router(registry, policy, view(), affinity, cost, max_in_flight=max_in_flight)
     engines = {i: Engine(cache_blocks, SLOTS, prefill_ms, events=observed is not None) for i in ids}
 
     # Events at the same time: arrivals (0) before steps start (1), so requests
@@ -229,6 +239,7 @@ def simulate(
     order = sorted(range(len(prompts)), key=times.__getitem__)
     pending, n = iter(enumerate(order)), 0  # the requests by number, as they are sent
     reported: dict[str, deque[list[dict]]] = {i: deque() for i in ids}
+    rejected: list[float] = []  # when they were sent
 
     def push(at: float, kind: int, worker: str, request: Request | None = None) -> None:
         nonlocal n
@@ -248,6 +259,9 @@ def simulate(
         observe = dispatch_probe(router, engines, number, now, prompt, out) if dispatch_probe else None
         selection = router.pick({"path": path}, json.dumps({**content, "max_tokens": out}).encode())
         assert selection is not None
+        if isinstance(selection, Rejected):
+            rejected.append(now)
+            return
         if observe is not None:
             observe(selection)
         request = Request(selection.worker, prompt, now, out, selection=selection, requested=out)
@@ -328,11 +342,15 @@ def simulate(
         for r in finished
         if r.requested > 1 and r.finished is not None and r.first_token is not None
     }
-    good = sum(
-        1
-        for r in finished
-        if r.first_token is not None and r.first_token - r.sent <= slo_ttft_ms and tpots.get(id(r), 0.0) <= slo_tpot_ms
-    )
+
+    def is_good(r: Request) -> bool:
+        assert r.first_token is not None
+        return r.first_token - r.sent <= slo_ttft_ms and tpots.get(id(r), 0.0) <= slo_tpot_ms
+
+    good = sum(map(is_good, finished))
+    late = [r for r in finished if r.sent >= warmup_ms]
+    ttfts_after = sorted(r.first_token - r.sent for r in late if r.first_token is not None)
+    sent_after = len(late) + sum(at >= warmup_ms for at in rejected)
     prefixes = [w["prefix"] for w in router.snapshot()["workers"]]
     # What the index said when it picked, against what the engine then reused.
     # Chat requests are left out: the index has no opinion on them.
@@ -346,8 +364,8 @@ def simulate(
     return {
         "hit": sum(e.cache.hit_tokens for e in engines.values()) / queried if queried else 0.0,
         "offered_req_s": rate or 0.0,
-        "req_s": len(prompts) / now * 1000,
-        "tok_s": sum(outputs) / now * 1000,
+        "req_s": len(finished) / now * 1000,
+        "tok_s": sum(r.requested for r in finished) / now * 1000,
         "p50_ttft": median(ttfts),
         "p95_ttft": ttfts[int(len(ttfts) * 0.95)],
         "p50_tpot": median(tpot_values) if tpot_values else 0.0,
@@ -355,6 +373,11 @@ def simulate(
         "good_share": good / len(prompts),
         "load": sum(p["reasons"].get("load", 0) for p in prefixes) / len(prompts),
         "index_error": mean(errors) if errors else 0.0,
+        "spill": sum(p["reasons"].get("spill", 0) for p in prefixes) / len(prompts),
+        "rejected": len(rejected) / len(prompts),
+        "rejected_after": 1 - len(late) / sent_after if sent_after else 0.0,
+        "good_share_after": sum(map(is_good, late)) / sent_after if sent_after else 0.0,
+        "p95_ttft_after": ttfts_after[int(len(ttfts_after) * 0.95)] if ttfts_after else 0.0,
         "seconds": now / 1000,
     }
 

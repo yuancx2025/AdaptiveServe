@@ -26,16 +26,26 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from functools import partial
 from typing import Any
 
+from gateway.admission import admit
 from gateway.cacheview import CacheView
 from gateway.cost import NO_WORK, CostModel
 from gateway.kvindex import BLOCK_BYTES, Prompt, read_prompt
-from gateway.proxy import RequestState, RouteCandidateEvidence, RouteEvidence, Scope, Selection
+from gateway.proxy import (
+    Outcome,
+    Rejected,
+    RequestState,
+    RouteCandidateEvidence,
+    RouteEvidence,
+    Scope,
+    Selection,
+    Worker,
+)
 from gateway.registry import Health, Registry, WorkerState
 
 
@@ -43,6 +53,9 @@ class Reason(StrEnum):
     AFFINITY = "affinity"  # sent to where its prefix probably is
     LOAD = "load"  # its prefix is somewhere, but that worker is too busy
     NO_MATCH = "no_match"  # no worker has enough of its prefix
+    # Not the policy's reasons, so any policy can have them:
+    SPILL = "spill"  # the policy's choice was full, and the least busy worker was quiet enough to take it
+    RETRY = "retry"  # the worker chosen first failed, and the policy had to choose without it
 
 
 @dataclass(frozen=True)
@@ -151,6 +164,7 @@ class Router:
         log: logging.Logger | None = None,
         *,
         benchmark_diagnostics: bool = False,
+        max_in_flight: int = 0,
     ) -> None:
         if policy not in POLICIES:
             raise ValueError(f"unknown policy {policy!r} (choose from {', '.join(POLICIES)})")
@@ -158,6 +172,10 @@ class Router:
             raise ValueError(f"policy {policy!r} needs a prefix index")
         if benchmark_diagnostics and (index is None or len(registry.states) != 2):
             raise ValueError("benchmark diagnostics require an index and exactly two configured workers")
+        if max_in_flight < 0:
+            raise ValueError(f"max in flight must not be negative, got {max_in_flight}")
+        self.max_in_flight = max_in_flight  # per worker; 0 = no limit
+        self.rejected = 0
         self.benchmark_diagnostics = benchmark_diagnostics
         self._diagnostic_min_match = (affinity or Affinity()).min_match_bytes
         self.registry = registry
@@ -184,13 +202,17 @@ class Router:
     def _views(self) -> list[CacheView]:
         return [*([] if self.index is None else [self.index]), *self.shadows]
 
-    def pick(self, scope: Scope, body: bytes) -> Selection | None:
+    def pick(self, scope: Scope, body: bytes, exclude: Collection[str] = frozenset()) -> Selection | Rejected | None:
         states = self.registry.states
         n = len(states)
         rotated = (states[(self._last + 1 + i) % n] for i in range(n))
-        up = [s for s in rotated if s.health is Health.UP]
+        up = [s for s in rotated if s.health is Health.UP and s.worker.id not in exclude]
         if not up:
             return None
+        if self.max_in_flight and all(s.in_flight >= self.max_in_flight for s in up):
+            # Whatever the policy says. Not reading the prompt first makes a
+            # rejection cheapest when there are the most of them.
+            return self._reject()
         # Without an index the prompt is still read, for its size and
         # max_tokens (the work estimate), but not cut into block keys.
         indexed = bool(self._views())
@@ -199,7 +221,11 @@ class Router:
             candidates = [Candidate(s) for s in up]
         else:
             candidates = [Candidate(s, self.index.match(s.worker.id, s.transitions, prompt)) for s in up]
-        chosen, reason = self._policy(candidates, prompt)
+        if (choice := self._choose(candidates, prompt)) is None:
+            return self._reject()
+        chosen, reason = choice
+        if exclude:
+            reason = Reason.RETRY  # with one worker left, the policy's own reason would say nothing
         ws = chosen.state
         work = self.cost.estimate(prompt, chosen.matched_bytes)
         selection = Selection(ws.worker, ws.in_flight, route_reason=reason, work=work)
@@ -252,21 +278,37 @@ class Router:
         self.registry.reserve(ws, work)
         return selection
 
+    def _choose(self, candidates: Sequence[Candidate], prompt: Prompt) -> Choice | None:
+        """The policy's choice, or the worker that takes the request because
+        that one is full. None if the request must be rejected."""
+        chosen, reason = self._policy(candidates, prompt)
+        if self.max_in_flight:
+            admitted = admit(candidates.index(chosen), [c.state.in_flight for c in candidates], self.max_in_flight)
+            if admitted is None:
+                return None
+            if candidates[admitted] is not chosen:
+                return candidates[admitted], Reason.SPILL
+        return chosen, reason
+
+    def _reject(self) -> Rejected:
+        self.rejected += 1
+        return Rejected()
+
     def _consult_shadows(
         self, candidates: Sequence[Candidate], prompt: Prompt, chosen: WorkerState
     ) -> dict[str, dict[str, Any]]:
-        """Asks each shadow view what the routing view was asked, and records
-        the prompt where it really goes."""
+        """Asks each shadow view what the routing view was asked, under the
+        same limit, and records the prompt where it really goes."""
         said = {}
         for view in list(self.shadows):
             try:
                 seen = [
                     Candidate(c.state, view.match(c.state.worker.id, c.state.transitions, prompt)) for c in candidates
                 ]
-                would, _ = self._policy(seen, prompt)
+                would = self._choose(seen, prompt)
                 matched = next(c.matched_bytes for c in seen if c.state is chosen)
                 view.record(chosen.worker.id, prompt, matched)
-                said[view.name] = {"matched_bytes": matched, "worker": would.state.worker.id}
+                said[view.name] = {"matched_bytes": matched, "worker": would[0].state.worker.id if would else None}
             except Exception as e:
                 self._drop_shadow(view, e)
         return said
@@ -297,9 +339,12 @@ class Router:
                 except Exception as e:
                     self._drop_shadow(view, e)
 
-    def record(self, rs: RequestState) -> None:
+    def record(self, rs: RequestState, outcome: Outcome | None = None) -> None:
         if rs.worker is not None:
-            self.registry.record_outcome(rs.worker.id, rs.outcome)
+            self.registry.record_outcome(rs.worker.id, outcome or rs.outcome)
+
+    def refused(self, worker: Worker) -> None:
+        self.registry.record_refused(worker.id)
 
     def snapshot(self) -> dict[str, Any]:
         """What /debug/workers shows."""
@@ -312,22 +357,29 @@ class Router:
                 w["shadow"] = {view.name: view.snapshot(w["id"]) for view in self.shadows}
             if self.feed is not None:
                 w["feed"] = self.feed.snapshot(w["id"])
-        return {"policy": self.name, **self.config(), "workers": workers}
+        config = self.config()
+        if self.max_in_flight:
+            config["admission"]["rejected"] = self.rejected
+        return {"policy": self.name, **config, "workers": workers}
 
     def config(self) -> dict[str, Any]:
         """The routing settings that apply to this policy, for the startup
         log and /debug/workers: prefix policies show `affinity`, cost-aware
         shows its whole `cost` model, and the rest the two settings of the
         work estimate that their ledger uses. A gateway with a prefix index
-        also shows how the `index` works, whatever the policy."""
+        also shows how the `index` works, whatever the policy, and one with a
+        limit its `admission`."""
         config: dict[str, Any] = {}
         if self.index is not None:
             feed = "none" if self.index.feed is None else "events"
             config["index"] = {"feed": feed, "speculation": self.index.speculation}
         if self.shadows:
             config["shadows"] = [view.name for view in self.shadows]
+        if self.max_in_flight:
+            config["admission"] = {"max_in_flight": self.max_in_flight}
         if self.name in USES_COST:
-            return {**config, "cost": asdict(self.cost)}
+            config["cost"] = asdict(self.cost)
+            return config
         if self.affinity is not None:
             config["affinity"] = asdict(self.affinity)
         config["work_estimate"] = {

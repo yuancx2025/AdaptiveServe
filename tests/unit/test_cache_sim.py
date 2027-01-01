@@ -199,3 +199,49 @@ def test_an_index_that_hears_of_every_change_is_exact_when_nothing_overlaps() ->
     r = simulate("cost-aware", prompts, 2, 1, cache_blocks=60, cost=SIM_COST, index="events/none")
     assert r["index_error"] == 0 and 0 < r["hit"] < 1
     assert simulate("cost-aware", prompts, 2, 1, cache_blocks=60, cost=SIM_COST, index="none/none")["index_error"] > 0
+
+
+# --- Week 5: a limit on the requests in flight
+
+
+def test_a_limit_rejects_what_does_not_fit_and_saves_the_rest() -> None:
+    """The overload from above. Every request is either answered or rejected,
+    and a rejection is a miss, not a request that never was."""
+    prompts, slo = short_prompts(400, tokens=2048), {"slo_ttft_ms": 1000, "slo_tpot_ms": 40}
+    free = simulate("least-request", prompts, 64, 0, rate=40, seed=1, **slo)
+    limited = simulate("least-request", prompts, 64, 0, rate=40, seed=1, max_in_flight=18, **slo)
+    assert free["rejected"] == 0 and 0.2 < limited["rejected"] < 0.8
+    answered = limited["req_s"] * limited["seconds"]
+    assert answered == pytest.approx(400 * (1 - limited["rejected"]))
+    assert limited["good_share"] <= 1 - limited["rejected"]
+    assert limited["good_share"] > 2 * free["good_share"]
+    assert limited["p95_ttft"] < free["p95_ttft"] / 5
+
+
+def test_a_limit_that_is_never_reached_changes_nothing() -> None:
+    args = ("cost-aware", *workload("P2", 300, seed=1), 0)
+    assert simulate(*args, rate=5, seed=1, max_in_flight=300) == simulate(*args, rate=5, seed=1)
+
+
+def test_a_shared_prefix_spills_to_the_quiet_worker() -> None:
+    """With no load term, only the limit moves a request off the cache."""
+    prompts = shared_prefix_prompts([0] * 300, 3072, 192)
+    cost = CostModel(queue_weight=0, bytes_per_token=BYTES_PER_TOKEN)
+    r = simulate("cost-aware", prompts, 64, 0, rate=15, seed=1, cost=cost, max_in_flight=4)
+    assert r["spill"] > 0
+
+
+def test_results_after_the_warm_up_cover_only_later_requests() -> None:
+    args = ("cost-aware", *workload("P2", 600, seed=1), 0)
+    kw = {"rate": 13, "seed": 1, "slo_ttft_ms": 200, "slo_tpot_ms": 40}
+    r = simulate(*args, **kw)
+    assert (r["good_share_after"], r["p95_ttft_after"]) == (r["good_share"], r["p95_ttft"]), "no warm-up: everything"
+    warm = simulate(*args, warmup_ms=30_000, **kw)
+    assert warm["good_share"] == r["good_share"]
+    assert warm["good_share_after"] > r["good_share"], "the cold start is where the misses are"
+    assert warm["p95_ttft_after"] < r["p95_ttft"]
+
+
+def test_a_limit_needs_open_loop_arrivals() -> None:
+    with pytest.raises(ValueError, match="needs a rate"):
+        simulate("round-robin", short_prompts(4), 4, 2, max_in_flight=1)

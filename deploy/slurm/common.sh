@@ -154,6 +154,24 @@ bench() {
   fi
 }
 
+# wait_bench_start: vLLM can spend minutes importing and preparing a dataset.
+# Start drill timing only once its unbuffered client log marks the measured run.
+wait_bench_start() {
+  local name=$1 pid=$2 timeout=${3:-600} start=$SECONDS log="$RUN_DIR/results/$1.log"
+  while kill -0 "$pid" 2>/dev/null; do
+    if grep -Fxq 'Starting main benchmark run...' "$log" 2>/dev/null; then
+      return 0
+    fi
+    if (( SECONDS - start >= timeout )); then
+      echo "$name: benchmark did not start within ${timeout}s" >&2
+      return 1
+    fi
+    sleep 0.1
+  done
+  echo "$name: benchmark exited before traffic started" >&2
+  return 1
+}
+
 # finish: call last. If any run failed, lists them in failed-runs.json (kept
 # by sanitize.py; outside results/ so summarize.py does not read it as a run)
 # and exits 1, so the Slurm job shows FAILED rather than COMPLETED.
@@ -634,3 +652,21 @@ prefix_gateway() {
     --prefix-index-bytes "$index_bytes" --affinity-load-gap "$LOAD_GAP" "$@"
 }
 
+# --- Week 4: the work ledger and cost-aware routing
+
+# w4_gateway NAME POLICY INDEX_BYTES BYTES_PER_TOKEN [gateway args...]: a gateway
+# with Week 4's cost model (COST_ALPHA, COST_PREFILL_MS and COST_DECODE_MS).
+w4_gateway() {
+  prefix_gateway "$1" "$2" "$3" --cost-bytes-per-token "$4" \
+    --cost-queue-weight "$COST_ALPHA" --cost-prefill-ms-per-token "$COST_PREFILL_MS" \
+    --cost-decode-ms-per-token "$COST_DECODE_MS" --cost-default-output-tokens 256 "${@:5}"
+}
+
+# assert_ledger_zero SNAPSHOT: no request and no work is reserved on any worker.
+assert_ledger_zero() {
+  python - "$1" <<'PY'
+import json, sys
+for worker in json.load(open(sys.argv[1]))["workers"]:
+    assert worker["in_flight"] == worker["reserved_prefill_tokens"] == worker["reserved_decode_tokens"] == 0, worker["id"]
+PY
+}

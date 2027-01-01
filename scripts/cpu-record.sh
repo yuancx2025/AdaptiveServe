@@ -11,7 +11,7 @@
 # after the client started, with the engines' caches kept. RESTART_ENGINE_AFTER
 # does the same to engine b, which comes back empty. OUT_DIR gets
 # workload.jsonl, trace.jsonl, frames.jsonl, gateway.log and manifest.json. They
-# contain prompts: keep them in runs/.
+# contain prompts: keep them in runs/. No retries: the replay knows one worker per request.
 set -euo pipefail
 
 OUT=${1:?usage: cpu-record.sh OUT_DIR WORKLOAD RATE REQUESTS SEED [WORKLOAD_ARGS...]}
@@ -69,7 +69,7 @@ start_gateway() {
   nohup "$PY" -m gateway --listen "127.0.0.1:$GW" --worker "a=http://127.0.0.1:$A" --worker "b=http://127.0.0.1:$B" \
     --policy cost-aware --cost-queue-weight 0.1 --cost-bytes-per-token "$BYTES_PER_TOKEN" \
     --prefix-index-bytes "$INDEX_BYTES" --index-shadow events/none --index-shadow events/in-flight \
-    --worker-events "$(events a)" --worker-events "$(events b)" --index-tokenizer "$CPU_MODEL/tokenizer.json" \
+    --worker-events "$(events a)" --worker-events "$(events b)" --index-tokenizer "$CPU_MODEL/tokenizer.json" --retries 0 \
     2>>"$OUT/gateway.log" >/dev/null &
   GATEWAY=$!
   PIDS+=("$GATEWAY")

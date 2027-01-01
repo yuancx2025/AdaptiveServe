@@ -19,6 +19,9 @@ Following the cache events vLLM publishes instead of guessing from the prompts s
 
 Still guessing, but logging what the events would have changed:
   python -m gateway --policy cost-aware --prefix-index-bytes 768000 --index-shadow events/in-flight ...
+
+At most 18 requests per worker, and a 429 for one that does not fit (vLLM runs 16 at a time):
+  python -m gateway --policy cost-aware --max-in-flight 18 --prefix-index-bytes 768000 --worker ... --worker ...
 """
 
 from __future__ import annotations
@@ -316,11 +319,28 @@ def main() -> None:
     ap.add_argument(
         "--write-timeout", **duration, default=cfg.write_timeout, help="deadline for each write to the client"
     )
+    ap.add_argument(
+        "--max-in-flight",
+        type=int,
+        default=0,
+        metavar="N",
+        help="most requests a --worker may hold; one that does not fit gets a 429 (0 = no limit).\n"
+        "A little above the engine's --max-num-seqs, so that its queue stays short",
+    )
+    ap.add_argument(
+        "--retries",
+        type=int,
+        choices=(0, 1),
+        default=cfg.retries,
+        help="after a --worker fails before the client got a status line, try another one (0 = never)",
+    )
     args = ap.parse_args()
     if args.worker and args.upstream:
         ap.error("use either --upstream or --worker, not both")
     if args.health_interval <= 0 or args.health_timeout <= 0:
         ap.error("--health-interval and --health-timeout must be positive")
+    if args.max_in_flight and not args.worker:
+        ap.error("--max-in-flight needs --worker")
     try:
         index, shadows, feed = build_index(ap, args)
     except ValueError as e:
@@ -350,12 +370,13 @@ def main() -> None:
                 cost,
                 shadows,
                 benchmark_diagnostics=args.benchmark_route_diagnostics,
+                max_in_flight=args.max_in_flight,
             )
         except ValueError as e:
             ap.error(str(e))
         monitor = HealthMonitor(registry, interval=args.health_interval, timeout=args.health_timeout)
         picker = router
-        routing = {"policy": router.name, "workers": {w.id: str(w.url) for w in args.worker}}
+        routing = {"policy": router.name, "workers": {w.id: str(w.url) for w in args.worker}, "retries": args.retries}
         if args.prefix_index_bytes:
             routing["prefix_index_bytes"] = args.prefix_index_bytes
         routing.update(router.config())
@@ -371,6 +392,7 @@ def main() -> None:
     cfg.request_timeout = args.request_timeout
     cfg.idle_timeout = args.idle_timeout
     cfg.write_timeout = args.write_timeout
+    cfg.retries = args.retries
     metrics = Metrics(picker)
     proxy = Proxy(cfg, picker, metrics.hooks(), logging.getLogger("gateway.proxy"), policy=routing["policy"])
     host, port = args.listen

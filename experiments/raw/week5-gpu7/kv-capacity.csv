@@ -1,0 +1,3 @@
+worker,kv_cache_tokens
+replica-a,192000
+replica-b,192000

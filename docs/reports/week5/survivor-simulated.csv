@@ -1,0 +1,5 @@
+case,replicas,cache_tokens_per_replica,prefixes,hit,rejected_after,good_share_after,answered_per_s_after
+"two replicas, before the kill",2,192000,80,0.8897,0.0011,0.9989,12.99
+one replica with all 80 prefixes: the drill,1,192000,80,0.6187,0.4935,0.3672,6.58
+the same with twice the cache,1,384000,80,0.876,0.163,0.837,10.88
+one replica with only its own 40 prefixes,1,192000,40,0.911,0.1464,0.8536,11.1

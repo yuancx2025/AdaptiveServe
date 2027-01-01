@@ -181,7 +181,7 @@ def test_every_way_a_request_can_end(serve, tmp_path, monkeypatch, capsys, caplo
 
 def test_a_request_without_a_worker_has_no_routing_times_in_the_log(serve, caplog) -> None:
     class Nobody(StaticPicker):
-        def pick(self, scope, body):
+        def pick(self, scope, body, exclude=()):
             return None
 
     caplog.set_level(logging.INFO, logger="gateway.proxy")

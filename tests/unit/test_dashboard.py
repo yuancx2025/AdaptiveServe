@@ -160,7 +160,12 @@ def test_every_panel_says_what_trouble_looks_like() -> None:
 def test_every_style_applies_to_a_series() -> None:
     """Grafana ignores a style whose name or pattern matches nothing, and the
     series then gets a color that means something else."""
-    names = {"worker": SOURCE["REPLICAS"], "reason": [str(r) for r in Reason], "outcome": [str(o) for o in Outcome]}
+    names = {
+        "worker": SOURCE["REPLICAS"],
+        "first_worker": SOURCE["REPLICAS"],
+        "reason": [str(r) for r in Reason],
+        "outcome": [str(o) for o in Outcome],
+    }
     for p in PANELS:
         if p["type"] != "timeseries":
             continue

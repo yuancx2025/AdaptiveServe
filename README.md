@@ -77,6 +77,29 @@ pass. [Plan](docs/plans/week4-cost-routing.md).
 
 **Post-hoc follow-up (separate from the completed Week 4 gate):** [evidence audit, cold-start sensitivity, P4 slot-pressure diagnosis, simulated P5 mechanism screen and CPU routing verification](docs/reports/week4-followup/README.md). After two failed CPU preflights, the semantics-preserving shared index optimization passed all eight original live routing arms (worst p99 0.909 ms), 364 regression tests, ten live feature drives and exact tokenizer trace revalidation. The bounded two-GPU P5 feasibility pilot completed 2,936/2,936 requests (1,600 measured), with all four policies achieving 5.940 SLO goodput req/s and routing p99 below 1 ms on the GPU node. **Feasibility NO-GO:** cost-aware reached 4/400 strict diversions, but the gap-8 reference had 6/67 pressure ticks (8.96%, below the frozen 10% requirement). No confirmation or cost-model change is justified; the original Week 4 PASS is unchanged.
 
+## Week 5 milestone (Dec 28, 2026 – Jan 3, 2027)
+
+Gate: **a dead replica costs only the streams it had already started; no replica
+ever holds more requests than its limit; and `cost-aware` is compared with and
+without that limit on two GPUs (P2 and P4, identical prompts and arrival times,
+predictions committed first).** No improvement is required.
+[Plan](docs/plans/week5-admission-control.md).
+
+- [x] A refused connection takes a worker out at once ([0005](docs/decisions/0005-routing-state.md))
+- [x] One retry on the other worker, never after the status line ([0003](docs/decisions/0003-streaming-timeouts.md))
+- [x] `--max-in-flight`: a request that does not fit gets a `429` and reserves nothing ([0009](docs/decisions/0009-admission-control.md))
+- [x] Simulator with the limit; [predictions committed](docs/reports/05-preregistered-predictions.md) before any GPU run
+- [x] Week 5 Slurm job (`deploy/slurm/week5-admission.sbatch`); rejections in `summarize.py`
+- [x] Two kill drills on real vLLM: zero new 502s; the loaded survivor rejected more than predicted ([Report 05](docs/reports/05-admission-control.md#gpu-7--reliability))
+- [x] Limit on and off on two GPUs: 14/14 valid matrix runs, [Report 05](docs/reports/05-admission-control.md) ([GPU-7 evidence](experiments/raw/week5-gpu7/), [GPU-8 evidence](experiments/raw/week5-gpu8/))
+- [ ] Per-request evidence of the GPU runs, sanitized and committed
+- [x] Rejections, the limit and retries on the dashboard ([runbook](docs/runbook.md))
+
+**Gate passed.** Under overload (P2 at 24 req/s), 90% of the requests sent after the warm-up
+were in time with a limit of 18, and none without it. At normal load both were the same. Killing
+a replica caused no `502` (Week 2: 12). The survivor then rejected half of the traffic, because
+half of the prefix cache was lost with the other one.
+
 ## Week 6 milestone (Jan 4 – Jan 10, 2027; started Dec 23, before Week 5)
 
 Gate: **one command starts the whole stack with its dashboard, on mock workers;
@@ -92,11 +115,11 @@ faults can be named from the dashboard alone.** No GPU needed.
 - [x] Mock worker with vLLM's slots, queue, prefill and inter-token metrics
 - [x] Compose stack: two mocks, gateway, load, Prometheus, Grafana (`make observe`)
 - [x] Dashboard of 13 panels, tested against a real vLLM 0.34.0 scrape and with known answers
-- [x] Six fault drills, each checked automatically (`deploy/compose/drill.py check`)
+- [x] Seven fault drills, each checked automatically (`deploy/compose/drill.py check`)
 - [x] Week 4's GPU run replayed on the dashboard (`make observe-replay`)
 - [ ] Five blind draws named from the dashboard alone (`drill.py blind`)
 - [ ] Prometheus inside a real Slurm job (written and tested in a container, not on the cluster)
-- [ ] After Week 5: rejections, the limit, `spill` and retries on the dashboard
+- [x] After Week 5: rejections, the limit, `spill` and retries on the dashboard
 
 ## Architecture boundary
 
@@ -106,8 +129,8 @@ faults can be named from the dashboard alone.** No GPU needed.
           ▼
  ┌─────────────────────────────┐   THIS REPO
  │ gateway (Python, asyncio)   │   routing policy, worker registry, admission,
- │  proxy → picker → registry  │   timeouts, cancellation, retries before first
- └─────────────────────────────┘   byte, metrics, request IDs
+ │  proxy → picker → registry  │   timeouts, cancellation, one retry before the
+ └─────────────────────────────┘   status line, metrics, request IDs
           │  plain HTTP to /v1/completions, /v1/chat/completions
           ▼
  ┌─────────────────────────────┐   STOCK vLLM (unmodified)
@@ -195,7 +218,10 @@ uv run python -m gateway --worker a=http://127.0.0.1:8000 --policy cost-aware --
 
 `--upstream` (one worker, no health checks) and `--worker` (repeatable, with
 `--policy round-robin|least-request|prefix-aware|prefix-hash|cost-aware`, `--index-*`,
-`--affinity-*`, `--cost-*` and `--health-*` flags) can't be mixed.
+`--affinity-*`, `--cost-*` and `--health-*` flags) can't be mixed. With several workers, a
+request whose worker fails before the client got a status line is tried once on another one
+(`--retries 0` turns that off). `--max-in-flight N` limits the requests each worker holds: one
+that does not fit gets a `429` at once ([0009](docs/decisions/0009-admission-control.md)).
 `/readyz` and `/debug/workers` exist only with `--worker`.
 
 ## Running on the cluster
@@ -222,7 +248,7 @@ process on one event loop, so that is where its limit shows first.
 | `gateway/observed.py`, `kvevents.py` | what vLLM reports it has cached, and the listener for its events (off by default) |
 | `gateway/cost.py` | Week 4: each request's estimated work, and the cost-aware score |
 | `gateway/metrics.py` | Week 6: what `GET /metrics` tells Prometheus |
-| `gateway/admission` | Week 5 |
+| `gateway/admission.py` | Week 5: which request fits, and what happens to one that does not |
 | `mockworker/` | `python -m mockworker`: CPU fake vLLM (TTFT/ITL knobs, crash injection, prefix cache and its events) |
 | `tests/unit`, `tests/e2e` | per-module tests; gateway + mockworker over real sockets |
 | `learning/` | theory scripts and notes, one folder per topic |

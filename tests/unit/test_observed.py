@@ -478,6 +478,45 @@ def test_shadow_views_say_what_they_would_have_done() -> None:
     assert [v["indexed_blocks"] for v in after.values()] == [0, 0, 0]
 
 
+def test_shadow_views_obey_the_limit() -> None:
+    """Without it they would all name b, which is full, and a diversion by the
+    limit would look like a disagreement between the views."""
+    ix = letters_index()
+    r = shadowed(ix)
+    r.max_in_flight = 4
+    a, b = r.registry.states
+    cache(ix, "pppp", worker="b")
+    b.in_flight = 4
+    s = pick(r, "ppppq")
+    assert (s.worker.id, s.route_reason) == ("a", "no_match")
+    assert s.shadow is not None and s.shadow["events/none"] == {"matched_bytes": 0, "worker": "a"}, "it would spill"
+    a.in_flight = 2
+    s = pick(r, "ppppr")
+    assert s.worker.id == "a"
+    assert s.shadow is not None and s.shadow["events/none"]["worker"] is None, "a is too busy for a spill: rejected"
+
+
+def test_a_retried_prompt_moves_in_every_view() -> None:
+    ix = letters_index()
+    r = shadowed(ix)
+
+    def assumed() -> list[dict[str, int]]:
+        return [{name: v["indexed_blocks"] for name, v in w["shadow"].items()} for w in r.snapshot()["workers"]]
+
+    here = {"events/in-flight": 4, "events/none": 0, "none/in-flight": 4}
+    gone = dict.fromkeys(here, 0)
+    first = pick(r, "pppp")
+    assert (first.worker.id, assumed()) == ("a", [here, gone])
+    ix.restarted("a")  # the reason why it failed
+    second = r.pick({"path": "/v1/completions"}, json.dumps({"prompt": "p" * 4 * BLOCK_BYTES}).encode(), ("a",))
+    assert isinstance(second, Selection) and (second.worker.id, second.route_reason) == ("b", "retry")
+    assert second.shadow is not None and {v["worker"] for v in second.shadow.values()} == {"b"}
+    finish(r, first)
+    assert assumed() == [gone, here]
+    finish(r, second)
+    assert assumed() == [gone, gone]
+
+
 def test_each_view_releases_by_its_own_idea_of_the_process() -> None:
     """Only a view with a feed hears about a restart. The other one must still
     let go of prompts recorded before and after it."""
