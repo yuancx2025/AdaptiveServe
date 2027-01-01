@@ -75,7 +75,7 @@ class RouteEvidence:
 @dataclass(frozen=True)
 class Selection:
     """The worker a Picker chose and what it knew when choosing. All but the
-    worker and the prompt go to the request log."""
+    worker, the prompt and the generation go to the request log."""
 
     worker: Worker
     in_flight_at_selection: int | None = None  # its load just before reserving this request
@@ -88,10 +88,15 @@ class Selection:
     # worker, released from here so exactly that much is freed.
     work: Work | None = None
     score: Score | None = None  # set by cost-aware routing: the winner's score
+    # Set by a picker with shadow views: for each, what it said the worker had
+    # of the prompt, and which worker it would have been sent to (None: rejected).
+    shadow: dict[str, dict[str, Any]] | None = None
     route_evidence: RouteEvidence | None = None  # opt-in, two-replica benchmark
     # Set by a picker with a prefix index, which gets it back on release.
-    # Never log it: its block keys are derived from the prompt's text.
+    # Never log it: its block keys are derived from the prompt's text. The
+    # text itself is left out: the request body already has it.
     prompt: Prompt | None = field(default=None, repr=False)
+    generation: int = 0  # the worker's engine process when the prompt was recorded
 
 
 @dataclass(frozen=True)
@@ -180,7 +185,7 @@ class Outcome(StrEnum):
 @dataclass
 class RequestState:
     """Passed to hooks and logged when the request finishes. Times are
-    time.monotonic() seconds."""
+    time.monotonic() seconds, except routed_at and released_at."""
 
     id: str
     method: str
@@ -202,6 +207,10 @@ class RequestState:
     selection: Selection | None = None
     routing_duration_ms: float | None = None  # both picks, if there were two
     slot_held: bool = False  # picked a worker whose slot is not released yet
+    # When this attempt's worker was picked and when its slot was freed, in Unix seconds:
+    # benchmarks compare them with times that other processes recorded.
+    routed_at: float | None = None
+    released_at: float | None = None
 
 
 Hook = Callable[[RequestState], None]
@@ -412,6 +421,7 @@ class Proxy:
         return picked
 
     def _begin_attempt(self, rs: RequestState, selection: Selection) -> None:
+        rs.routed_at = time.time()
         rs.worker, rs.selection, rs.slot_held = selection.worker, selection, True
         rs.attempts += 1
         if self.hooks.worker_picked:
@@ -610,6 +620,7 @@ class Proxy:
         if rs.slot_held:
             rs.slot_held = False
             self.picker.release(rs)
+            rs.released_at = time.time()
 
     def _finish(self, rs: RequestState) -> None:
         # First, so the slot is freed and the outcome counted even if a hook
@@ -636,12 +647,14 @@ class Proxy:
             fields["policy"] = self.policy
         if rs.worker is not None:
             fields["worker"] = rs.worker.id
+            # Not rounded: they order events that are microseconds apart.
+            fields["routed_at"], fields["released_at"] = rs.routed_at, rs.released_at
         if rs.attempts:
             fields["attempts"] = rs.attempts
         if rs.first_worker is not None:
             fields["first_worker"] = rs.first_worker.id
         if rs.selection is not None:
-            for name in ("in_flight_at_selection", "prompt_bytes", "prefix_matched_bytes", "route_reason"):
+            for name in ("in_flight_at_selection", "prompt_bytes", "prefix_matched_bytes", "route_reason", "shadow"):
                 if (value := getattr(rs.selection, name)) is not None:
                     fields[name] = value
             if (work := rs.selection.work) is not None:

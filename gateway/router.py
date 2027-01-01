@@ -16,11 +16,15 @@ that ignore it. The cost per request is then the same under each policy, and
 the index can be checked against vLLM under each of them. The same goes for
 the work ledger: every pick reserves its estimated work (gateway.cost), and
 release() frees exactly that, whichever policy chose the worker.
+
+Shadow views see every pick too, but only to log what they would have said.
+That compares index settings on the same requests at the same moments.
 """
 
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections import Counter
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import asdict, dataclass, replace
@@ -156,6 +160,8 @@ class Router:
         index: CacheView | None = None,
         affinity: Affinity | None = None,
         cost: CostModel | None = None,
+        shadows: Sequence[CacheView] = (),
+        log: logging.Logger | None = None,
         *,
         benchmark_diagnostics: bool = False,
         max_in_flight: int = 0,
@@ -175,6 +181,12 @@ class Router:
         self.registry = registry
         self.name = policy
         self.index = index
+        self.shadows = list(shadows)
+        self.log = log or logging.getLogger("gateway.router")
+        feeds = [v.feed for v in self._views() if v.feed is not None]
+        if any(f is not feeds[0] for f in feeds):
+            raise ValueError("all views must share one feed")  # a Selection has room for one generation
+        self.feed = feeds[0] if feeds else None
         # Every policy keeps the work ledger, so every policy has a cost model
         # (for its bytes per token and default output). Only cost-aware scores with it.
         self.cost = cost or CostModel()
@@ -186,6 +198,9 @@ class Router:
             self._policy = partial(self._policy, model=self.cost)
         self._last = -1  # index in registry.states of the last worker picked
         self._reasons = {s.worker.id: Counter[str]() for s in registry.states}
+
+    def _views(self) -> list[CacheView]:
+        return [*([] if self.index is None else [self.index]), *self.shadows]
 
     def pick(self, scope: Scope, body: bytes, exclude: Collection[str] = frozenset()) -> Selection | Rejected | None:
         states = self.registry.states
@@ -200,18 +215,15 @@ class Router:
             return self._reject()
         # Without an index the prompt is still read, for its size and
         # max_tokens (the work estimate), but not cut into block keys.
-        prompt = read_prompt(scope.get("path", ""), body, index=self.index is not None)
+        indexed = bool(self._views())
+        prompt = read_prompt(scope.get("path", ""), body, index=indexed, text=self.feed is not None)
         if self.index is None:
             candidates = [Candidate(s) for s in up]
         else:
             candidates = [Candidate(s, self.index.match(s.worker.id, s.transitions, prompt)) for s in up]
-        chosen, reason = self._policy(candidates, prompt)
-        if self.max_in_flight:
-            admitted = admit(candidates.index(chosen), [c.state.in_flight for c in candidates], self.max_in_flight)
-            if admitted is None:
-                return self._reject()
-            if candidates[admitted] is not chosen:
-                chosen, reason = candidates[admitted], Reason.SPILL
+        if (choice := self._choose(candidates, prompt)) is None:
+            return self._reject()
+        chosen, reason = choice
         if exclude:
             reason = Reason.RETRY  # with one worker left, the policy's own reason would say nothing
         ws = chosen.state
@@ -247,22 +259,67 @@ class Router:
             score = self.cost.score(ws.reserved_prefill_tokens, ws.reserved_decode_tokens, prompt, chosen.matched_bytes)
             selection = replace(selection, score=score)
         if self.index is not None:
+            selection = replace(selection, prompt_bytes=prompt.size, prefix_matched_bytes=chosen.matched_bytes)
+        if indexed:
             selection = replace(
-                selection, prompt_bytes=prompt.size, prefix_matched_bytes=chosen.matched_bytes, prompt=prompt
+                selection,
+                prompt=replace(prompt, text=b"") if prompt.text else prompt,
+                generation=0 if self.feed is None else self.feed.generation(ws.worker.id),
             )
         if reason is not None:
             self._reasons[ws.worker.id][reason] += 1
         self._last = states.index(ws)
-        # Both are undone by release(), which runs only if this returns. So
-        # they come last, where nothing after them can fail.
+        # What follows is undone by release(), which runs only if this returns.
+        # So it comes last, where nothing after it can fail.
+        if self.shadows:
+            selection = replace(selection, shadow=self._consult_shadows(candidates, prompt, ws))
         if self.index is not None:
             self.index.record(ws.worker.id, prompt, chosen.matched_bytes)
         self.registry.reserve(ws, work)
         return selection
 
+    def _choose(self, candidates: Sequence[Candidate], prompt: Prompt) -> Choice | None:
+        """The policy's choice, or the worker that takes the request because
+        that one is full. None if the request must be rejected."""
+        chosen, reason = self._policy(candidates, prompt)
+        if self.max_in_flight:
+            admitted = admit(candidates.index(chosen), [c.state.in_flight for c in candidates], self.max_in_flight)
+            if admitted is None:
+                return None
+            if candidates[admitted] is not chosen:
+                return candidates[admitted], Reason.SPILL
+        return chosen, reason
+
     def _reject(self) -> Rejected:
         self.rejected += 1
         return Rejected()
+
+    def _consult_shadows(
+        self, candidates: Sequence[Candidate], prompt: Prompt, chosen: WorkerState
+    ) -> dict[str, dict[str, Any]]:
+        """Asks each shadow view what the routing view was asked, under the
+        same limit, and records the prompt where it really goes."""
+        said = {}
+        for view in list(self.shadows):
+            try:
+                seen = [
+                    Candidate(c.state, view.match(c.state.worker.id, c.state.transitions, prompt)) for c in candidates
+                ]
+                would = self._choose(seen, prompt)
+                matched = next(c.matched_bytes for c in seen if c.state is chosen)
+                view.record(chosen.worker.id, prompt, matched)
+                said[view.name] = {"matched_bytes": matched, "worker": would[0].state.worker.id if would else None}
+            except Exception as e:
+                self._drop_shadow(view, e)
+        return said
+
+    def _drop_shadow(self, view: CacheView, error: Exception) -> None:
+        """A shadow is only there to be logged. One that fails is switched off,
+        so that it never costs a request. Only the kind of error is logged: its
+        text could quote a block key."""
+        self.shadows.remove(view)
+        fields = {"view": view.name, "error": type(error).__name__}
+        self.log.error("shadow view failed, switching it off", extra={"fields": fields})
 
     def release(self, rs: RequestState) -> None:
         if rs.worker is not None:
@@ -271,8 +328,16 @@ class Router:
             # kept here to drift from them.
             work = rs.selection.work if rs.selection is not None and rs.selection.work is not None else NO_WORK
             self.registry.release(rs.worker.id, work)
-            if self.index is not None and rs.selection is not None and rs.selection.prompt is not None:
-                self.index.release(rs.worker.id, rs.selection.prompt)
+            if rs.selection is None or rs.selection.prompt is None:
+                return
+            prompt, generation = rs.selection.prompt, rs.selection.generation
+            if self.index is not None:
+                self.index.release(rs.worker.id, prompt, generation)
+            for view in list(self.shadows):
+                try:
+                    view.release(rs.worker.id, prompt, generation)
+                except Exception as e:
+                    self._drop_shadow(view, e)
 
     def record(self, rs: RequestState, outcome: Outcome | None = None) -> None:
         if rs.worker is not None:
@@ -287,6 +352,11 @@ class Router:
         if self.index is not None:
             for w in workers:
                 w["prefix"] = {**self.index.snapshot(w["id"]), "reasons": dict(self._reasons[w["id"]])}
+        for w in workers:
+            if self.shadows:
+                w["shadow"] = {view.name: view.snapshot(w["id"]) for view in self.shadows}
+            if self.feed is not None:
+                w["feed"] = self.feed.snapshot(w["id"])
         config = self.config()
         if self.max_in_flight:
             config["admission"]["rejected"] = self.rejected
@@ -301,7 +371,10 @@ class Router:
         limit its `admission`."""
         config: dict[str, Any] = {}
         if self.index is not None:
-            config["index"] = {"speculation": self.index.speculation}
+            feed = "none" if self.index.feed is None else "events"
+            config["index"] = {"feed": feed, "speculation": self.index.speculation}
+        if self.shadows:
+            config["shadows"] = [view.name for view in self.shadows]
         if self.max_in_flight:
             config["admission"] = {"max_in_flight": self.max_in_flight}
         if self.name in USES_COST:

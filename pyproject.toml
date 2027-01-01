@@ -16,7 +16,11 @@ dependencies = [
 [dependency-groups]
 # prometheus-client checks the format of /metrics in the tests; the gateway
 # never imports it (docs/decisions/0010-metrics.md).
-dev = ["ruff>=0.8", "pytest>=8", "prometheus-client>=0.27"]
+dev = ["ruff>=0.8", "pytest>=8", "prometheus-client>=0.27", { include-group = "events" }]
+# Listening to vLLM's cache events (docs/decisions/0008-engine-cache-events.md):
+# `uv sync --no-dev --group events`. The gateway imports these only when it is
+# started with an event feed. vLLM's own environment has both.
+events = ["pyzmq>=26", "msgspec>=0.19"]
 # Plots and notebooks on your laptop: `uv sync --group analysis`.
 analysis = ["numpy>=2", "pandas>=2.2", "matplotlib>=3.9"]
 

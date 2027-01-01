@@ -14,7 +14,6 @@ import random
 import statistics
 import sys
 import time
-from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -68,11 +67,22 @@ def view_of(module, ids):
     than CacheView, so it lacks the two methods that an LRU has no work for."""
     index = module.PrefixIndex(ids, 768000)
     if module is not optimized:
-        index.release = lambda worker_id, prompt: None
+        index.release = lambda *_: None
         index.size = lambda worker_id: len(index._workers[worker_id].blocks)
     view = CacheView(ids, "lru", 768000)
     view._assumed = index
     return view, index
+
+
+def reader_of(module):
+    if module is optimized:
+        return module.read_prompt
+
+    def read(path, body, index=True, text=False):
+        old = module.read_prompt(path, body, index=index)
+        return optimized.Prompt(old.size, old.blocks, old.max_tokens)  # the Router reads newer fields
+
+    return read
 
 
 def drive(module, policy, gap, diagnostics, bodies, expected=None):
@@ -86,7 +96,7 @@ def drive(module, policy, gap, diagnostics, bodies, expected=None):
     )
     times, cpu_times, choices, holds = [], [], [], []
     original = routing.read_prompt
-    routing.read_prompt = module.read_prompt
+    routing.read_prompt = reader_of(module)
     try:
         for i, payload in enumerate(bodies):
             w0 = time.perf_counter_ns()
@@ -97,10 +107,9 @@ def drive(module, policy, gap, diagnostics, bodies, expected=None):
             assert selection is not None
             times.append((w1 - w0) / 1e6)
             cpu_times.append((c1 - c0) / 1e6)
-            # Each module has its own Prompt class. main() compares the keys.
-            choices.append(replace(selection, prompt=None))
+            choices.append(selection)
             if expected is not None:
-                assert choices[i] == expected[i], (policy, diagnostics, i)
+                assert selection == expected[i], (policy, diagnostics, i)
             holds.append(RequestState("", "POST", "", 0, worker=selection.worker, selection=selection))
             # Fixed bursts/holding pattern for identical stateful routing.
             if i % 12 == 11:

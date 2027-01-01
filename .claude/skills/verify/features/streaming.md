@@ -36,5 +36,5 @@ Preconditions:
 
 - Without `-N`, curl buffers the output and incremental delivery looks like a single burst.
 - Responses currently carry duplicate `date:` and `server:` headers (upstream's plus uvicorn's). That is a known quirk, not a verification failure.
-- Mock tokens are always ` tok0`, ` tok1`, … and `prompt_tokens` is 0. Don't assert on realistic text.
+- Mock tokens are always ` tok0`, ` tok1`, …. Don't assert on realistic text. The mock has no tokenizer: `prompt_tokens` counts one token per 4 bytes of prompt, rounded up (`hello` is 2; for chat, the bytes of the `messages` JSON). `prompt_tokens_details.cached_tokens` says how many of them its prefix cache had, in blocks of 64, so it is 0 for the short prompts here.
 - The mock's response `id` grows a digit at `mock-10`, so raw sizes of otherwise identical streams can differ by one byte per event. Compare after normalizing `id` and `created`.

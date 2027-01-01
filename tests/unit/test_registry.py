@@ -153,6 +153,8 @@ def test_health_changes_are_logged(caplog) -> None:
         reg.record_probe("a", False, "timeout")
         reg.record_probe("a", False, "connection refused")
     lines = [(r.getMessage(), r.fields) for r in caplog.records]
+    up, down = lines[0][1].pop("changed_at"), lines[2][1].pop("changed_at")
+    assert up <= down == reg.states[0].last_transition_at
     assert lines == [
         (
             "worker health changed",
@@ -188,6 +190,7 @@ def test_a_refused_connection_takes_an_up_worker_out_at_once(caplog) -> None:
         "consecutive_failures": 0,
         "from": "up",
         "to": "down",
+        "changed_at": a.last_transition_at,
     }
     reg.record_probe("a", True, "up")
     assert (a.health, a.transitions) == (Health.UP, 3)

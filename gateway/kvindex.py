@@ -20,8 +20,9 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter, OrderedDict
-from collections.abc import Container, Iterable
+from collections.abc import Callable, Container, Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
 BLOCK_BYTES = 256  # about 64 tokens of English, which is the vLLM block size in our setup
 # Parsing and hashing run on the event loop, so both are bounded. Larger bodies
@@ -42,19 +43,25 @@ class Prompt:
     # The request's max_tokens if it is an integer of at least 1, else None
     # (unset, or a value the worker will reject or default).
     max_tokens: int | None = None
+    # False if the engine does not look this prompt up by its text alone.
+    by_text: bool = True
+    # Its beginning as sent, for an index that matches text (gateway.observed).
+    # Empty unless asked for. Never log it.
+    text: bytes = field(default=b"", repr=False)
 
 
-def read_prompt(path: str, body: bytes, index: bool = True) -> Prompt:
+def read_prompt(path: str, body: bytes, index: bool = True, text: bool = False) -> Prompt:
     """The prompt of a /v1/completions request, and its max_tokens. Anything
     else (chat messages, token IDs, a malformed or very large body) is an
     empty Prompt, which matches nothing. Never raises: judging the request is
     the worker's job. With index=False the prompt is measured but not cut
-    into block keys, for a gateway that has no prefix index."""
+    into block keys, for a gateway that has no prefix index. With text=True it
+    carries its first MAX_INDEXED_BYTES too."""
     if path != "/v1/completions" or len(body) > MAX_BODY_BYTES:
         return Prompt()
     try:
         request = json.loads(body)
-        text = request["prompt"].encode("utf-8", "surrogatepass")
+        prompt = request["prompt"].encode("utf-8", "surrogatepass")
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return Prompt()
     max_tokens = request.get("max_tokens")
@@ -62,16 +69,25 @@ def read_prompt(path: str, body: bytes, index: bool = True) -> Prompt:
         max_tokens = None
     elif max_tokens > MAX_OUTPUT_TOKENS:
         max_tokens = MAX_OUTPUT_TOKENS
-    size = len(text)
-    if not index:
-        return Prompt(size, max_tokens=max_tokens)
-    n = min(size, MAX_INDEXED_BYTES) // BLOCK_BYTES
+    size = len(prompt)
+    n = min(size, MAX_INDEXED_BYTES) // BLOCK_BYTES if index else 0
     blocks, key = [b""] * n, b""
     digest = hashlib.blake2b
     for i, start in enumerate(range(0, n * BLOCK_BYTES, BLOCK_BYTES)):
-        key = digest(key + text[start : start + BLOCK_BYTES], digest_size=16).digest()
+        key = digest(key + prompt[start : start + BLOCK_BYTES], digest_size=16).digest()
         blocks[i] = key
-    return Prompt(size, tuple(blocks), max_tokens)
+    kept = prompt[:MAX_INDEXED_BYTES] if text else b""
+    return Prompt(size, tuple(blocks), max_tokens, _looked_up_by_text(request), kept)
+
+
+def _looked_up_by_text(request: dict[str, Any]) -> bool:
+    """Whether vLLM would reuse any cached block with the same text for this
+    request. A cache salt sets it apart, log-probabilities of the prompt need
+    every token computed, and a truncated prompt starts somewhere else. (A LoRA
+    adapter does too, but only the worker knows which model names are one.)"""
+    if any(request.get(k) is not None for k in ("cache_salt", "prompt_logprobs", "truncate_prompt_tokens")):
+        return False
+    return not (request.get("echo") and request.get("logprobs") is not None)
 
 
 def _leading_bytes(prompt: Prompt, cached: Container[bytes]) -> int:
@@ -95,8 +111,9 @@ class NoIndex:
         """The prompt is being sent to this worker. matched_bytes is what
         match() said: it may save time, but must not change the result."""
 
-    def release(self, worker_id: str, prompt: Prompt) -> None:
-        """A request recorded with this prompt is done. Must not raise."""
+    def release(self, worker_id: str, prompt: Prompt, generation: int) -> None:
+        """A request recorded with this prompt is done. generation is the
+        worker's when it was recorded. Must not raise."""
 
     def size(self, worker_id: str) -> int:
         """How many blocks the worker is assumed to have."""
@@ -108,19 +125,35 @@ class InFlightIndex(NoIndex):
 
     Keys are counted, because requests with the same beginning share them.
     Health changes don't matter here: a request that is still running keeps
-    its blocks, and one that was cut off releases its own keys."""
+    its blocks, and one that was cut off releases its own keys.
 
-    def __init__(self, worker_ids: Iterable[str]) -> None:
-        self._workers = {i: Counter[bytes]() for i in worker_ids}
+    A new engine process does matter: it has none of those prompts.
+    generation() says which process a worker is on, if anything can tell. The
+    keys of an older one are dropped, and its requests, which can end long
+    after, release nothing."""
+
+    def __init__(self, worker_ids: Iterable[str], generation: Callable[[str], int]) -> None:
+        self._generation = generation
+        self._workers = {i: (generation(i), Counter[bytes]()) for i in worker_ids}
+
+    def _counts(self, worker_id: str) -> Counter[bytes]:
+        recorded, counts = self._workers[worker_id]
+        now = self._generation(worker_id)
+        if recorded != now:
+            counts = Counter()
+            self._workers[worker_id] = (now, counts)
+        return counts
 
     def match(self, worker_id: str, epoch: int, prompt: Prompt) -> int:
-        return _leading_bytes(prompt, self._workers[worker_id])
+        return _leading_bytes(prompt, self._counts(worker_id))
 
     def record(self, worker_id: str, prompt: Prompt, matched_bytes: int) -> None:
-        self._workers[worker_id].update(prompt.blocks)
+        self._counts(worker_id).update(prompt.blocks)
 
-    def release(self, worker_id: str, prompt: Prompt) -> None:
-        counts = self._workers[worker_id]
+    def release(self, worker_id: str, prompt: Prompt, generation: int) -> None:
+        if generation != self._generation(worker_id):
+            return
+        counts = self._counts(worker_id)
         for key in prompt.blocks:
             # At 1 this was the last request with the key. Below 1 the release
             # matches no record(): the registry logs that bug, so only clamp.
@@ -130,7 +163,7 @@ class InFlightIndex(NoIndex):
                 counts[key] -= 1
 
     def size(self, worker_id: str) -> int:
-        return len(self._workers[worker_id])
+        return len(self._counts(worker_id))
 
 
 @dataclass

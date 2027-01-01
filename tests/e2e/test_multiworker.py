@@ -176,6 +176,26 @@ def test_all_workers_down_is_503(serve, caplog) -> None:
     assert all(w["outcomes"] == {} for w in drained(gw).values()), "a 503 must not reserve a worker"
 
 
+def test_the_log_times_the_attempt_that_was_answered(serve, caplog) -> None:
+    """The first worker takes 0.3 s to say that its queue is full. Benchmarks
+    line routed_at up with what the worker in the same log line did."""
+
+    async def full(scope, receive, send) -> None:
+        healthy = scope["path"] == "/health"
+        await asyncio.sleep(0 if healthy else 0.3)
+        await send({"type": "http.response.start", "status": 200 if healthy else 503, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    caplog.set_level(logging.INFO, logger="gateway.proxy")
+    gw = gateway(serve, "round-robin", {"a": serve(full, lifespan="off"), "b": serve(mock(), lifespan="off")})
+    sent = time.time()
+    assert complete(gw) == (200, "b")
+    wait_for(lambda: any(r.getMessage() == "request finished" for r in caplog.records))
+    [log] = [r.fields for r in caplog.records if r.getMessage() == "request finished"]
+    assert (log["first_worker"], log["worker"]) == ("a", "b")
+    assert sent + 0.3 <= log["routed_at"] < log["released_at"] <= time.time()
+
+
 def test_client_disconnect_cancels_and_releases_while_another_stream_completes(serve) -> None:
     a, b = mock(itl=0.03), mock(itl=0.08)
     gw = gateway(serve, "least-request", {"a": serve(a, lifespan="off"), "b": serve(b, lifespan="off")})
