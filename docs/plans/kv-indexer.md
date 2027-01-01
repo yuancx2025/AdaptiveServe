@@ -5,6 +5,11 @@ on real vLLM with CPU timing. **IX-1's gate passed: events are worth testing, an
 V0 stays the default.** GPU-6 is still planned. Building the event feed has its
 own plan, [kv-events.md](kv-events.md).
 
+**Update, December 31.** The cluster's GPUs can be used again: Week 5 is done and
+its GPU runs are in [Report 05](../reports/05-admission-control.md). So GPU-6 no
+longer waits for access, only for IX-3 and its committed predictions. What this
+plan says below about a missing GPU was written before that.
+
 **Question.** The gateway guesses what each replica has cached from the prompts
 it sent there. vLLM can publish what it really stores and evicts. How much
 better is routing when the gateway listens?
@@ -172,7 +177,7 @@ generations.
 | EV-3 to EV-5 | Listen, then route on V2 or V3 | IX-1's gate | see [kv-events.md](kv-events.md) | laptop |
 | IX-3 | Commit the predictions | EV-5 | `benchmarks/cache_sim.py` | laptop |
 | GPU-6 | Paired GPU comparison | IX-3, committed predictions, two GPUs | none | about 2 to 2.5 h for the initial matrix |
-| IX-4 | Report 05, decide the default | GPU-6 | `docs/`, `README.md`, `CLAUDE.md` | laptop |
+| IX-4 | KV index report, decide the default | GPU-6 | `docs/`, `README.md`, `CLAUDE.md` | laptop |
 
 The GPU budget uses Week 4's 24 cells in 77 minutes and allows time for
 the client pilot and restart setup. IX-0 and EV-1 can start independently.
@@ -528,7 +533,7 @@ fixed and leave the publisher drain attached in the enabled case.
 
 ## IX-4: Report and default
 
-- [ ] Report 05 includes coverage, decision-time error by workload, paired
+- [ ] The KV index report includes coverage, decision-time error by workload, paired
       serving deltas, the publishing control, and recovery time. V1 appears
       in the accuracy tables only.
 - [ ] Make V3 the default only after the recovery checks and serving margins
