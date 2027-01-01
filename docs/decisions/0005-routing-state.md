@@ -98,6 +98,8 @@ says that nothing listens there. So the proxy reports it (`Picker.refused`), and
 threshold. It counts as a health change, with reason `refused`: an `lru` prefix
 index forgets that worker's cache ([0006](0006-prefix-routing.md)), and a
 benchmark run with one is invalid. The next good probe brings the worker back.
+An event feed does not depend on this: it notices a new engine process by itself
+([0008](0008-engine-cache-events.md)).
 
 The request that was refused is tried once more, on another worker
 ([0003](0003-streaming-timeouts.md)). Each attempt has a reservation of its own:

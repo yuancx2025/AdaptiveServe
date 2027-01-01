@@ -1,7 +1,7 @@
 # 0009: A limit on the requests in flight
 
 Status: accepted (Dec 29, 2026), and measured on two GPUs the same day
-([Report 05](../reports/05-admission-control.md)). (0008 is used by the open PR 19.)
+([Report 05](../reports/05-admission-control.md)).
 
 ## Context
 

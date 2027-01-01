@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import sys
 
-from benchmarks.live_index import main
+import pytest
+
+from benchmarks.live_index import main, read_picks
 
 
 def test_errors_are_what_the_gateway_had_at_its_own_setting(tmp_path, monkeypatch, capsys) -> None:
@@ -41,3 +43,18 @@ def test_errors_are_what_the_gateway_had_at_its_own_setting(tmp_path, monkeypatc
         ["before the restart", "4", "2", "128.0 (0.0% / 50.0%)", "320.0 (50.0% / 0.0%)", "0.0 (0.0% / 0.0%)", "0.0% |"],
         ["first 10 s after", "4", "1", "640.0 (100.0% / 0.0%)", "0.0 (0.0% / 0.0%)", "0.0 (0.0% / 0.0%)", "100.0% |"],
     ], "and no row for a part without requests"
+
+
+@pytest.mark.parametrize(
+    ("row", "problem"),
+    [
+        ({"msg": "listening", "admission": {"max_in_flight": 18}}, "without --max-in-flight"),
+        ({"msg": "request finished", "request_id": "r", "first_worker": "b"}, "with --retries 0"),
+    ],
+)
+def test_a_run_with_a_limit_or_a_retry_is_refused(tmp_path, row, problem: str) -> None:
+    """A retry leaves every view one worker to name, so they would all seem to agree."""
+    (tmp_path / "trace.jsonl").write_text("")
+    (tmp_path / "gateway.log").write_text(json.dumps(row) + "\n")
+    with pytest.raises(ValueError, match=problem):
+        read_picks(tmp_path)

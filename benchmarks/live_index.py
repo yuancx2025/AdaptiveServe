@@ -19,6 +19,8 @@ from pathlib import Path
 from statistics import mean
 from typing import NamedTuple
 
+from benchmarks.index_replay import check_recording, read_log
+
 BLOCK_TOKENS = 64
 AFTER_RESTART = 10.0  # seconds
 VERSIONS = {"V0": None, "V2": "events/none", "V3": "events/in-flight"}
@@ -34,7 +36,8 @@ def read_picks(folder: Path) -> tuple[float, list[float], list[Pick]]:
     """The gateway's bytes per token, when it was started, and its picks of
     text requests for which vLLM reported usage."""
     trace = {r["id"]: r for r in map(json.loads, (folder / "trace.jsonl").open())}
-    log = [json.loads(line) for line in (folder / "gateway.log").open() if line.startswith("{")]
+    log = read_log(folder / "gateway.log")
+    check_recording(folder.name, log)
     started = [row for row in log if row["msg"] == "listening"]
     bytes_per_token = started[0]["cost"]["bytes_per_token"]
     picks = []

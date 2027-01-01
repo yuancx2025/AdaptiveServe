@@ -170,6 +170,8 @@ class Registry:
             "consecutive_failures": ws.consecutive_failures,
             "from": str(before),
             "to": str(ws.health),
+            # Not rounded, unlike the line's own time: a refusal comes less than a millisecond after its pick.
+            "changed_at": at,
         }
         level = logging.WARNING if ws.health is Health.DOWN else logging.INFO
         self.log.log(level, "worker health changed", extra={"fields": fields})

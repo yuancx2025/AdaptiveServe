@@ -776,6 +776,18 @@ def test_a_batch_that_was_held_back_counts_from_when_it_could_be_applied(tmp_pat
     assert r.score(tmp_path).total("V2") == -256, "r2 came too early to know"
 
 
+def test_a_refusal_comes_after_the_pick_that_met_it(tmp_path) -> None:
+    """The line's own time is cut to milliseconds, which is before that pick."""
+    r = Recording(prefix_index_bytes=ROOMY * 256)
+    r.health(0.1, "a", "up")
+    r.health(0.1, "b", "up")
+    r.request("r1", blocks("abcdx"), 1.0, 1.2, cached=0)
+    r.request("r2", blocks("abcdy"), 2.0004, 2.0009, cached=None, logged=1024)
+    r._log(2.0, "worker health changed", worker="a", to="down", reason="refused", changed_at=T0 + 2.0006)
+    r.batch(1.1, stored(blocks("abcdx")))
+    assert "logged match for 2 of 2 text picks, and cost-aware its worker for 2" in r.score(tmp_path).notes
+
+
 @pytest.mark.parametrize(
     ("damage", "problem"),
     [
@@ -784,7 +796,10 @@ def test_a_batch_that_was_held_back_counts_from_when_it_could_be_applied(tmp_pat
         (lambda r: r.log[1].pop("released_at"), "no routed_at or released_at"),
         (lambda r: r.log[1].update(first_worker="b", attempts=2), "was retried, so record with --retries 0"),
         (lambda r: r.log[1].update(first_worker="b", worker=None), "was retried, so record with --retries 0"),
-        (lambda r: r.log[0].update(admission={"max_in_flight": 18}), "a request limit, which the replay does not know"),
+        (
+            lambda r: r.log[0].update(admission={"max_in_flight": 18}),
+            "had a request limit, so record without --max-in-flight",
+        ),
         (lambda r: r.log.append(r.log[1]), "in the gateway's log twice"),
         (lambda r: r.log.pop(0), "does not begin with its start"),
         (lambda r: r.frames.append(replace(r.frames[0], worker="replica-0")), "not started with a worker replica-0"),
