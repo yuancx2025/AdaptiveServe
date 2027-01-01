@@ -95,9 +95,9 @@ on real vLLM it was 12 requests in 3.3 s.
 A refused connection is not ambiguous like a slow probe. The operating system
 says that nothing listens there. So the proxy reports it (`Picker.refused`), and
 `Registry.record_refused` marks an `up` worker `down` without waiting for the
-threshold. It counts as a health change, with reason `refused`: the prefix index
-forgets that worker's cache, and a benchmark run with one is invalid. The next
-good probe brings the worker back.
+threshold. It counts as a health change, with reason `refused`: an `lru` prefix
+index forgets that worker's cache ([0006](0006-prefix-routing.md)), and a
+benchmark run with one is invalid. The next good probe brings the worker back.
 
 The request that was refused is tried once more, on another worker
 ([0003](0003-streaming-timeouts.md)). Each attempt has a reservation of its own:
